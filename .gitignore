@@ -1,3 +1,4 @@
 dist/
 rustfs
 *.spk
+.DS_Store
