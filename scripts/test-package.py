@@ -167,6 +167,24 @@ class PackageLifecycleTests(unittest.TestCase):
         self.assertNotEqual(self.run_script('start-stop-status', 'start').returncode, 0)
         self.assertIn('invalid shell syntax', (self.var / 'logs/rustfs.log').read_text())
 
+    def test_rejects_invalid_startup_window(self):
+        config = self.install()
+        original = config.read_text()
+        for invalid in ('0', '61', '999999999999999999999999999999', 'abc'):
+            config.write_text(original + f'\nRUSTFS_STARTUP_SECONDS={invalid}\n')
+            result = self.run_script('start-stop-status', 'start')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('must be between 1 and 60', result.stderr)
+
+    def test_pid_path_failure_is_logged_before_daemon_launch(self):
+        self.install()
+        (self.var / 'rustfs.pid').mkdir()
+        result = self.run_script('start-stop-status', 'start')
+        self.assertNotEqual(result.returncode, 0)
+        log = (self.var / 'logs/rustfs.log').read_text()
+        self.assertIn('cannot remove its stale PID file', log)
+        self.assertNotIn('mock service started', log)
+
     def test_rejects_wrong_cpu_and_non_elf_inputs(self):
         result = subprocess.run(['bash', str(ROOT / 'scripts/build-spk.sh'), '--binary', str(self.daemon),
                                  '--synology-arch', 'x86_64', '--output-dir', str(self.root / 'out')],

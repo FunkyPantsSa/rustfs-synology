@@ -98,9 +98,18 @@ start() {
   fi
   # DSM does not promise a writable current directory to package scripts.
   cd "$PKGVAR"
+  if ! ( : > "$PID_FILE" ); then
+    log_message "RustFS cannot create its PID file as $(id -un): $PID_FILE"
+    return 1
+  fi
   nohup "$DAEMON" server >> "$LOG_FILE" 2>&1 </dev/null &
   started_pid="$!"
-  printf '%s\n' "$started_pid" > "$PID_FILE"
+  if ! printf '%s\n' "$started_pid" > "$PID_FILE"; then
+    # This is the child just launched here, not a PID read from an old file.
+    kill -TERM "$started_pid" 2>/dev/null || true
+    log_message "RustFS cannot save its PID: $PID_FILE"
+    return 1
+  fi
   i=0
   while [ "$i" -lt "$RUSTFS_STARTUP_SECONDS" ]; do
     sleep 1
