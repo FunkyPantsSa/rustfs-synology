@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+PKGVAR="${SYNOPKG_PKGVAR:-/var/packages/rustfs/var}"
+CONFIG_FILE="$PKGVAR/rustfs.env"
+
+mkdir -p "$PKGVAR/data" "$PKGVAR/logs"
+if [ ! -f "$CONFIG_FILE" ]; then
+  umask 077
+  cat > "$CONFIG_FILE" <<'CONFIG'
+# RustFS settings. Set unique credentials before starting the service.
+RUSTFS_ACCESS_KEY=
+RUSTFS_SECRET_KEY=
+RUSTFS_ADDRESS=:9000
+RUSTFS_CONSOLE_ADDRESS=:9001
+RUSTFS_CONSOLE_ENABLE=true
+# Leave empty to use this package's persistent var/data directory.
+# For a custom data location, use a path writable by the rustfs package user.
+RUSTFS_VOLUMES=
+CONFIG
+fi
+chmod 600 "$CONFIG_FILE"
+printf 'RustFS package installed. Configure %s with non-empty credentials before starting.\n' "$CONFIG_FILE"

@@ -1,0 +1,110 @@
+#!/bin/sh
+set -eu
+
+PKGDEST="${SYNOPKG_PKGDEST:-/var/packages/rustfs/target}"
+PKGVAR="${SYNOPKG_PKGVAR:-/var/packages/rustfs/var}"
+DAEMON="$PKGDEST/bin/rustfs"
+CONFIG_FILE="$PKGVAR/rustfs.env"
+PID_FILE="$PKGVAR/rustfs.pid"
+LOG_DIR="$PKGVAR/logs"
+LOG_FILE="$LOG_DIR/rustfs.log"
+
+is_running() {
+  [ -f "$PID_FILE" ] || return 1
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  cmdline="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+  case "$cmdline" in
+    *"$DAEMON"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+load_config() {
+  if [ ! -r "$CONFIG_FILE" ]; then
+    echo "RustFS config is missing: $CONFIG_FILE" >&2
+    return 1
+  fi
+  # This file is created with mode 0600 and is intended to be edited by the NAS administrator.
+  set -a
+  . "$CONFIG_FILE"
+  set +a
+  if [ -z "${RUSTFS_ACCESS_KEY:-}" ] || [ -z "${RUSTFS_SECRET_KEY:-}" ]; then
+    echo "Set RUSTFS_ACCESS_KEY and RUSTFS_SECRET_KEY in $CONFIG_FILE before starting RustFS." >&2
+    return 1
+  fi
+  RUSTFS_VOLUMES="${RUSTFS_VOLUMES:-$PKGVAR/data}"
+  RUSTFS_ADDRESS="${RUSTFS_ADDRESS:-:9000}"
+  RUSTFS_CONSOLE_ADDRESS="${RUSTFS_CONSOLE_ADDRESS:-:9001}"
+  RUSTFS_CONSOLE_ENABLE="${RUSTFS_CONSOLE_ENABLE:-true}"
+  export RUSTFS_VOLUMES RUSTFS_ADDRESS RUSTFS_CONSOLE_ADDRESS RUSTFS_CONSOLE_ENABLE
+  export RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY
+}
+
+start() {
+  if is_running; then
+    echo "RustFS is already running."
+    return 0
+  fi
+  rm -f "$PID_FILE"
+  [ -x "$DAEMON" ] || { echo "RustFS binary is missing or not executable: $DAEMON" >&2; return 1; }
+  load_config || return 1
+  mkdir -p "$LOG_DIR"
+  if [ "$RUSTFS_VOLUMES" = "$PKGVAR/data" ]; then
+    mkdir -p "$PKGVAR/data"
+  fi
+  nohup "$DAEMON" server >> "$LOG_FILE" 2>&1 </dev/null &
+  echo "$!" > "$PID_FILE"
+  i=0
+  while [ "$i" -lt 10 ]; do
+    if is_running; then
+      echo "RustFS started (PID $(cat "$PID_FILE"))."
+      return 0
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  echo "RustFS did not stay running; inspect $LOG_FILE." >&2
+  rm -f "$PID_FILE"
+  return 1
+}
+
+stop() {
+  if ! is_running; then
+    rm -f "$PID_FILE"
+    echo "RustFS is not running."
+    return 0
+  fi
+  pid="$(cat "$PID_FILE")"
+  kill -TERM "$pid"
+  i=0
+  while [ "$i" -lt 60 ]; do
+    if ! is_running; then
+      rm -f "$PID_FILE"
+      echo "RustFS stopped."
+      return 0
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  echo "RustFS is still running after 60 seconds; refusing to force-kill it." >&2
+  return 1
+}
+
+case "${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  status)
+    if is_running; then
+      echo "RustFS is running (PID $(cat "$PID_FILE"))."
+      exit 0
+    fi
+    echo "RustFS is stopped."
+    exit 1
+    ;;
+  prestart) exit 0 ;;
+  *) echo "Usage: $0 {start|stop|status|prestart}" >&2; exit 2 ;;
+esac

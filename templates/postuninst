@@ -1,0 +1,3 @@
+#!/bin/sh
+# Intentionally preserve package data; users should back up their data before uninstalling.
+exit 0

@@ -1,0 +1,79 @@
+name: Build Synology SPK
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+    inputs:
+      rustfs_version:
+        description: RustFS release version (for example 1.0.7)
+        required: true
+        default: 1.0.7
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.synology_arch }} SPK
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - synology_arch: x86_64
+            upstream_arch: x86_64
+          - synology_arch: armv8
+            upstream_arch: aarch64
+    env:
+      RUSTFS_VERSION: ${{ github.event.inputs.rustfs_version || '1.0.7' }}
+    steps:
+      - name: Check out packaging scripts
+        uses: actions/checkout@v4
+
+      - name: Validate package scripts and metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/build-spk.sh
+          sh -n templates/start-stop-status templates/postinst templates/postuninst
+          python3 -m json.tool templates/privilege >/dev/null
+
+      - name: Download and verify RustFS release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RUSTFS_VERSION#v}"
+          archive="rustfs-linux-${{ matrix.upstream_arch }}-musl-v${version}.zip"
+          base_url="https://github.com/rustfs/rustfs/releases/download/${version}"
+          mkdir -p dist/input
+          curl --fail --location --retry 3 --output "dist/input/$archive" "$base_url/$archive"
+          curl --fail --location --retry 3 --output dist/input/SHA256SUMS "$base_url/SHA256SUMS"
+          expected="$(awk -v name="$archive" '$2 == name || (substr($2, 1, 1) == "*" && substr($2, 2) == name) { print $1; exit }' dist/input/SHA256SUMS)"
+          if [[ -z "$expected" ]]; then
+            echo "No SHA256SUMS entry found for $archive" >&2
+            exit 1
+          fi
+          printf '%s  %s\n' "$expected" "dist/input/$archive" | sha256sum --check --status
+          binary_entry="$(unzip -Z1 "dist/input/$archive" | awk '$0 == "rustfs" || /\/rustfs$/ { print; exit }')"
+          if [[ -z "$binary_entry" ]]; then
+            echo "The release archive does not contain a file named rustfs" >&2
+            unzip -Z1 "dist/input/$archive" >&2
+            exit 1
+          fi
+          unzip -p "dist/input/$archive" "$binary_entry" > dist/rustfs
+          chmod 0755 dist/rustfs
+          ./scripts/build-spk.sh \
+            --binary dist/rustfs \
+            --synology-arch "${{ matrix.synology_arch }}" \
+            --version "$version" \
+            --output-dir dist/out
+
+      - name: Upload SPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustfs-${{ env.RUSTFS_VERSION }}-synology-${{ matrix.synology_arch }}
+          path: dist/out/*.spk
+          if-no-files-found: error
+          retention-days: 14
