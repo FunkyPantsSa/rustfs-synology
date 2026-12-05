@@ -1,16 +1,26 @@
 #!/bin/sh
 set -eu
+umask 077
 
 PKGVAR="${SYNOPKG_PKGVAR:-/var/packages/rustfs/var}"
 CONFIG_FILE="$PKGVAR/rustfs.env"
 
+random_hex() {
+  value="$(od -An -N "$1" -tx1 /dev/urandom | tr -d ' \n')"
+  # Do not fall back to a shared or predictable credential if entropy fails.
+  [ "${#value}" -eq "$(($1 * 2))" ] || return 1
+  case "$value" in *[!0-9a-f]*) return 1 ;; esac
+  printf '%s' "$value"
+}
+
 mkdir -p "$PKGVAR/data" "$PKGVAR/logs"
 if [ ! -f "$CONFIG_FILE" ]; then
-  umask 077
-  cat > "$CONFIG_FILE" <<'CONFIG'
-# RustFS settings. Set unique credentials before starting the service.
-RUSTFS_ACCESS_KEY=
-RUSTFS_SECRET_KEY=
+  access_key="$(random_hex 10)"
+  secret_key="$(random_hex 20)"
+  cat > "$CONFIG_FILE" <<CONFIG
+# Unique credentials generated on installation. Keep this file private.
+RUSTFS_ACCESS_KEY=$access_key
+RUSTFS_SECRET_KEY=$secret_key
 RUSTFS_ADDRESS=:9000
 RUSTFS_CONSOLE_ADDRESS=:9001
 RUSTFS_CONSOLE_ENABLE=true
@@ -18,6 +28,29 @@ RUSTFS_CONSOLE_ENABLE=true
 # For a custom data location, use a path writable by the rustfs package user.
 RUSTFS_VOLUMES=
 CONFIG
+else
+  # Revision 0001 shipped an unusable config with both credentials empty.
+  # Complete only that unconfigured state; never rotate an existing credential.
+  credential_state="$(
+    unset RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY
+    . "$CONFIG_FILE"
+    if [ -z "${RUSTFS_ACCESS_KEY:-}" ] && [ -z "${RUSTFS_SECRET_KEY:-}" ]; then
+      printf unconfigured
+    else
+      printf configured
+    fi
+  )"
+  if [ "$credential_state" = unconfigured ]; then
+    access_key="$(random_hex 10)"
+    secret_key="$(random_hex 20)"
+    cat >> "$CONFIG_FILE" <<CONFIG
+
+# Initial credentials generated while upgrading the unconfigured 0001 package.
+# These assignments supersede the empty values above; edit this pair to change them.
+RUSTFS_ACCESS_KEY=$access_key
+RUSTFS_SECRET_KEY=$secret_key
+CONFIG
+  fi
 fi
 chmod 600 "$CONFIG_FILE"
-printf 'RustFS package installed. Configure %s with non-empty credentials before starting.\n' "$CONFIG_FILE"
+printf 'RustFS installed. Unique credentials are stored in %s (mode 0600).\n' "$CONFIG_FILE"

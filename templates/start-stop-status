@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 
 PKGDEST="${SYNOPKG_PKGDEST:-/var/packages/rustfs/target}"
 PKGVAR="${SYNOPKG_PKGVAR:-/var/packages/rustfs/var}"
@@ -10,36 +11,56 @@ LOG_DIR="$PKGVAR/logs"
 LOG_FILE="$LOG_DIR/rustfs.log"
 
 is_running() {
-  [ -f "$PID_FILE" ] || return 1
+  [ -r "$PID_FILE" ] || return 1
   pid="$(cat "$PID_FILE" 2>/dev/null || true)"
   case "$pid" in
-    ''|*[!0-9]*) return 1 ;;
+    ''|*[!0-9]*|0|1) return 1 ;;
   esac
-  [ -r "/proc/$pid/cmdline" ] || return 1
-  cmdline="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+  kill -0 "$pid" 2>/dev/null || return 1
+  if [ -d /proc ]; then
+    [ -r "/proc/$pid/cmdline" ] || return 1
+    cmdline="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+  else
+    # Also allow the lifecycle regression tests to run on macOS.
+    cmdline="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+  fi
   case "$cmdline" in
     *"$DAEMON"*) return 0 ;;
     *) return 1 ;;
   esac
 }
 
+log_message() {
+  printf '%s\n' "$*" >&2
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
+}
+
 load_config() {
   if [ ! -r "$CONFIG_FILE" ]; then
-    echo "RustFS config is missing: $CONFIG_FILE" >&2
+    log_message "RustFS config is missing or unreadable by $(id -un): $CONFIG_FILE"
     return 1
   fi
-  # This file is created with mode 0600 and is intended to be edited by the NAS administrator.
+  if ! sh -n "$CONFIG_FILE" >> "$LOG_FILE" 2>&1; then
+    log_message "RustFS config has invalid shell syntax: $CONFIG_FILE"
+    return 1
+  fi
+  # This administrator-managed file contains shell assignments and is mode 0600.
   set -a
   . "$CONFIG_FILE"
   set +a
   if [ -z "${RUSTFS_ACCESS_KEY:-}" ] || [ -z "${RUSTFS_SECRET_KEY:-}" ]; then
-    echo "Set RUSTFS_ACCESS_KEY and RUSTFS_SECRET_KEY in $CONFIG_FILE before starting RustFS." >&2
+    log_message "Set both RUSTFS_ACCESS_KEY and RUSTFS_SECRET_KEY in $CONFIG_FILE before starting RustFS."
     return 1
   fi
   RUSTFS_VOLUMES="${RUSTFS_VOLUMES:-$PKGVAR/data}"
   RUSTFS_ADDRESS="${RUSTFS_ADDRESS:-:9000}"
   RUSTFS_CONSOLE_ADDRESS="${RUSTFS_CONSOLE_ADDRESS:-:9001}"
   RUSTFS_CONSOLE_ENABLE="${RUSTFS_CONSOLE_ENABLE:-true}"
+  RUSTFS_STARTUP_SECONDS="${RUSTFS_STARTUP_SECONDS:-5}"
+  case "$RUSTFS_STARTUP_SECONDS" in
+    [1-9]|[1-5][0-9]|60) ;;
+    *) log_message 'RUSTFS_STARTUP_SECONDS must be between 1 and 60.'; return 1 ;;
+  esac
   export RUSTFS_VOLUMES RUSTFS_ADDRESS RUSTFS_CONSOLE_ADDRESS RUSTFS_CONSOLE_ENABLE
   export RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY
 }
@@ -49,27 +70,48 @@ start() {
     echo "RustFS is already running."
     return 0
   fi
-  rm -f "$PID_FILE"
-  [ -x "$DAEMON" ] || { echo "RustFS binary is missing or not executable: $DAEMON" >&2; return 1; }
-  load_config || return 1
-  mkdir -p "$LOG_DIR"
-  if [ "$RUSTFS_VOLUMES" = "$PKGVAR/data" ]; then
-    mkdir -p "$PKGVAR/data"
+  if ! mkdir -p "$LOG_DIR" || ! ( : >> "$LOG_FILE" ); then
+    echo "RustFS cannot write its log directory as $(id -un): $LOG_DIR" >&2
+    return 1
   fi
+  if ! rm -f "$PID_FILE"; then
+    log_message "RustFS cannot remove its stale PID file: $PID_FILE"
+    return 1
+  fi
+  if [ ! -x "$DAEMON" ]; then
+    log_message "RustFS binary is missing or not executable: $DAEMON"
+    return 1
+  fi
+  load_config || return 1
+  if [ "$RUSTFS_VOLUMES" = "$PKGVAR/data" ] && ! mkdir -p "$PKGVAR/data"; then
+    log_message "RustFS cannot create its data directory: $PKGVAR/data"
+    return 1
+  fi
+  if ! command -v nohup >/dev/null 2>&1; then
+    log_message 'RustFS requires the nohup command, but it was not found in PATH.'
+    return 1
+  fi
+  log_message "Starting RustFS as $(id -un) on $(uname -m)."
+  if ! "$DAEMON" --version >> "$LOG_FILE" 2>&1; then
+    log_message "RustFS binary cannot execute on this NAS; check CPU architecture and $LOG_FILE."
+    return 1
+  fi
+  # DSM does not promise a writable current directory to package scripts.
+  cd "$PKGVAR"
   nohup "$DAEMON" server >> "$LOG_FILE" 2>&1 </dev/null &
-  echo "$!" > "$PID_FILE"
+  started_pid="$!"
+  printf '%s\n' "$started_pid" > "$PID_FILE"
   i=0
-  while [ "$i" -lt 10 ]; do
-    if is_running; then
-      echo "RustFS started (PID $(cat "$PID_FILE"))."
-      return 0
-    fi
+  while [ "$i" -lt "$RUSTFS_STARTUP_SECONDS" ]; do
     sleep 1
+    if ! is_running; then
+      log_message "RustFS exited during startup; inspect $LOG_FILE or run $0 diagnose."
+      rm -f "$PID_FILE"
+      return 1
+    fi
     i=$((i + 1))
   done
-  echo "RustFS did not stay running; inspect $LOG_FILE." >&2
-  rm -f "$PID_FILE"
-  return 1
+  log_message "RustFS started (PID $started_pid)."
 }
 
 stop() {
@@ -94,6 +136,20 @@ stop() {
   return 1
 }
 
+diagnose() {
+  echo '=== RustFS package diagnostics (credential values are not read) ==='
+  id
+  uname -sm
+  for path in "$PKGDEST" "$DAEMON" "$PKGVAR" "$CONFIG_FILE" "$PKGVAR/data" "$LOG_DIR"; do
+    ls -ld "$path" 2>&1 || true
+  done
+  if command -v file >/dev/null 2>&1; then file "$DAEMON" 2>&1 || true; fi
+  if [ -x "$DAEMON" ]; then "$DAEMON" --version 2>&1 || true; fi
+  if is_running; then echo "Process: running (PID $pid)"; else echo 'Process: stopped'; fi
+  echo '=== Last 80 lines of service log ==='
+  if [ -r "$LOG_FILE" ]; then tail -n 80 "$LOG_FILE"; else echo "No readable log at $LOG_FILE"; fi
+}
+
 case "${1:-}" in
   start) start ;;
   stop) stop ;;
@@ -103,8 +159,10 @@ case "${1:-}" in
       exit 0
     fi
     echo "RustFS is stopped."
-    exit 1
+    # DSM uses 3 for a stopped package; 1 means dead with a /var/run PID file.
+    exit 3
     ;;
-  prestart) exit 0 ;;
-  *) echo "Usage: $0 {start|stop|status|prestart}" >&2; exit 2 ;;
+  prestart|prestop) exit 0 ;;
+  diagnose) diagnose ;;
+  *) echo "Usage: $0 {start|stop|status|prestart|prestop|diagnose}" >&2; exit 2 ;;
 esac

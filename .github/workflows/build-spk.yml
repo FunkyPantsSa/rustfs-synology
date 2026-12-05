@@ -17,15 +17,17 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.synology_arch }} SPK
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - synology_arch: x86_64
             upstream_arch: x86_64
+            runner: ubuntu-24.04
           - synology_arch: armv8
             upstream_arch: aarch64
+            runner: ubuntu-24.04-arm
     env:
       RUSTFS_VERSION: ${{ github.event.inputs.rustfs_version || '1.0.7' }}
     steps:
@@ -37,8 +39,11 @@ jobs:
         run: |
           set -euo pipefail
           bash -n scripts/build-spk.sh
-          sh -n templates/start-stop-status templates/postinst templates/postuninst
+          for script in templates/start-stop-status templates/postinst templates/postuninst; do
+            sh -n "$script"
+          done
           python3 -m json.tool templates/privilege >/dev/null
+          python3 scripts/test-package.py
 
       - name: Download and verify RustFS release binary
         shell: bash
@@ -69,6 +74,12 @@ jobs:
             --synology-arch "${{ matrix.synology_arch }}" \
             --version "$version" \
             --output-dir dist/out
+
+      - name: Smoke test packaged binary on native Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/smoke-test.py dist/out/*.spk
 
       - name: Upload SPK artifact
         uses: actions/upload-artifact@v4
