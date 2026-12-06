@@ -566,6 +566,8 @@ printf() {
         self.assertNotIn('mock service started', log)
 
     def test_rejects_wrong_cpu_and_non_elf_inputs(self):
+        # The native daemon fixture is a valid ELF on Linux; use explicit non-ELF data.
+        self.daemon.write_bytes(b'#!/bin/sh\nexit 0\n')
         result = subprocess.run(['bash', str(ROOT / 'scripts/build-spk.sh'), '--binary', str(self.daemon),
                                  '--synology-arch', 'x86_64', '--output-dir', str(self.root / 'out')],
                                 text=True, capture_output=True)
