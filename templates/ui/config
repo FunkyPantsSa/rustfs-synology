@@ -4,7 +4,7 @@
       "type": "url",
       "icon": "images/rustfs_{0}.png",
       "title": "RustFS",
-      "desc": "RustFS Web Console",
+      "desc": "RustFS Web 控制台",
       "url": "3rdparty/rustfs/index.html",
       "allUsers": true
     }

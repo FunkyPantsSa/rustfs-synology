@@ -4,6 +4,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
 import shutil
@@ -151,6 +152,11 @@ def main():
                     raise RuntimeError('DSM shortcut did not follow the Web console port')
                 if access_key in settings or secret_key in settings:
                     raise RuntimeError('DSM shortcut exposed credentials')
+                entry = json.loads((root / 'target/ui/config').read_text())['.url']['com.rustfs.console']
+                if f':{console_port}/rustfs/console/' not in entry['url']:
+                    raise RuntimeError('DSM entry did not point at the Web console port')
+                if access_key in entry['url'] or secret_key in entry['url']:
+                    raise RuntimeError('DSM entry exposed credentials')
                 run('start-stop-status', 'prestop')
                 run('start-stop-status', 'stop')
                 if run('start-stop-status', 'status', check=False).returncode != 3:

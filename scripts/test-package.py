@@ -127,6 +127,15 @@ class PackageLifecycleTests(unittest.TestCase):
         self.assertEqual(self.run_script('start-stop-status', 'start').returncode, 0)
         self.assertNotIn(secret, (self.var / 'logs/rustfs.log').read_text())
 
+    def dsm_entry(self):
+        """The deploy-time generated DSM app entry from target/ui/config."""
+        entry = json.loads((self.target / 'ui/config').read_text())['.url']['com.rustfs.console']
+        self.assertEqual(entry['type'], 'url')
+        self.assertEqual(entry['icon'], 'images/rustfs_{0}.png')
+        self.assertEqual(entry['title'], 'RustFS')
+        self.assertEqual(entry['allUsers'], True)
+        return entry
+
     def test_console_shortcut_tracks_install_upgrade_and_manual_restart(self):
         self.env.update(wizard_api_port='19000', wizard_web_port='19001',
                         wizard_access_key='my-access', wizard_secret_key="my' secret")
@@ -137,27 +146,38 @@ class PackageLifecycleTests(unittest.TestCase):
         self.assertEqual(settings.stat().st_mode & 0o777, 0o644)
         self.assertNotIn('my-access', settings.read_text())
         self.assertNotIn('secret', settings.read_text())
+        entry = self.dsm_entry()
+        self.assertRegex(entry['url'], r'^http://[^/]+:19001/rustfs/console/$')
+        self.assertNotIn('my-access', entry['url'])
+        self.assertNotIn('secret', entry['url'])
         self.env['wizard_web_port'] = '29001'
         self.assertEqual(self.run_script('postupgrade').returncode, 0)
         self.assertIn('PORT = 29001;', settings.read_text())
+        self.assertRegex(self.dsm_entry()['url'], r'^http://[^/]+:29001/rustfs/console/$')
         config.write_text(config.read_text() + "\nRUSTFS_CONSOLE_ADDRESS='[::]:39001'\n"
                           "RUSTFS_TLS_PATH='/private/certs'\nRUSTFS_STARTUP_SECONDS=1\n")
         settings.write_text('stale settings')
         self.assertEqual(self.run_script('start-stop-status', 'start').returncode, 0)
         self.assertEqual(settings.read_text(), 'window.RUSTFS_CONSOLE_PORT = 39001;\n'
                                               'window.RUSTFS_CONSOLE_PROTOCOL = "https";\n')
+        self.assertRegex(self.dsm_entry()['url'], r'^https://[^/]+:39001/rustfs/console/$')
         self.assertEqual(list((self.target / 'ui').glob('.console-settings.*')), [])
+        self.assertEqual(list((self.target / 'ui').glob('.config.*')), [])
 
     def test_console_shortcut_rejects_script_injection_without_publishing(self):
         config = self.install()
         settings = self.target / 'ui/console-settings.js'
         original = settings.read_bytes()
+        entry_config = self.target / 'ui/config'
+        original_entry = entry_config.read_bytes()
         config.write_text(config.read_text() + "\nRUSTFS_CONSOLE_ADDRESS=':9001;alert(1)'\n")
         result = self.run_script('postupgrade')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('invalid Web console port', result.stderr)
         self.assertEqual(settings.read_bytes(), original)
+        self.assertEqual(entry_config.read_bytes(), original_entry)
         self.assertEqual(list((self.target / 'ui').glob('.console-settings.*')), [])
+        self.assertEqual(list((self.target / 'ui').glob('.config.*')), [])
 
     def test_custom_settings_reach_the_daemon_environment(self):
         self.env.update(wizard_api_port='19000', wizard_web_port='19001',
@@ -661,6 +681,10 @@ class PackageArchiveTests(unittest.TestCase):
                     self.assertIn('PORT = 19001;', settings.read_text())
                     self.assertNotIn('archive-access', settings.read_text())
                     self.assertNotIn('secret', settings.read_text())
+                    entry = json.loads((root / architecture / 'target/ui/config').read_text())['.url']['com.rustfs.console']
+                    self.assertRegex(entry['url'], r'^http://[^/]+:19001/rustfs/console/$')
+                    self.assertNotIn('archive-access', entry['url'])
+                    self.assertNotIn('secret', entry['url'])
 
 
 if __name__ == '__main__':

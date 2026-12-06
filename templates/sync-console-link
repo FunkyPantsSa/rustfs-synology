@@ -19,13 +19,40 @@ sync_console_link() (
     echo "RustFS console shortcut: missing UI directory: $ui_dir" >&2
     exit 1
   fi
+  # The DSM entry points straight at the Web console on this NAS instead of a
+  # DSM-hosted intermediate page, so clicking the icon never lands on
+  # <NAS>:5000/3rdparty/rustfs/index.html. The console port is per-installation,
+  # so the entry is regenerated here (install, upgrade and every start), never
+  # baked at build time. Prefer the default-route source address (the primary
+  # LAN IP users reach the NAS by); fall back to the NAS hostname when no ip
+  # command is available (e.g. macOS test hosts).
+  nas_address=''
+  if command -v ip >/dev/null 2>&1; then
+    nas_address="$(ip route get 8.8.8.8 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | sed -n '1p')"
+  fi
+  if [ -z "$nas_address" ] && command -v hostname >/dev/null 2>&1; then
+    nas_address="$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)"
+  fi
+  # Only characters safe in a URL authority may reach the generated JSON.
+  nas_address="$(printf '%s' "$nas_address" | tr -d -c '0-9A-Za-z._:-')"
+  case "$nas_address" in
+    ''|*[!0-9A-Za-z.:_-]*) echo 'RustFS console shortcut: cannot determine the NAS address.' >&2; exit 1 ;;
+  esac
+  case "$nas_address" in
+    *:*) nas_address="[$nas_address]" ;;
+  esac
+  console_url="${console_protocol}://${nas_address}:${console_port}/rustfs/console/"
   temp_link=''
-  cleanup_link() {
+  temp_config=''
+  cleanup_ui() {
     case "$temp_link" in
       "$ui_dir"/.console-settings.*) rm -f -- "$temp_link" ;;
     esac
+    case "$temp_config" in
+      "$ui_dir"/.config.*) rm -f -- "$temp_config" ;;
+    esac
   }
-  trap cleanup_link EXIT
+  trap cleanup_ui EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -35,4 +62,25 @@ sync_console_link() (
   chmod 0644 "$temp_link" || exit 1
   mv -f -- "$temp_link" "$ui_dir/console-settings.js" || exit 1
   temp_link=''
+  # DSM app entry (.url): open the console directly. The packaged launcher page
+  # (templates/ui/config -> 3rdparty/rustfs/index.html) remains the build-time
+  # fallback; this deploy-time config replaces it on install/upgrade/start.
+  temp_config="$(mktemp "$ui_dir/.config.XXXXXX")" || exit 1
+  {
+    printf '{\n'
+    printf '  ".url": {\n'
+    printf '    "com.rustfs.console": {\n'
+    printf '      "type": "url",\n'
+    printf '      "icon": "images/rustfs_{0}.png",\n'
+    printf '      "title": "RustFS",\n'
+    printf '      "desc": "RustFS Web 控制台",\n'
+    printf '      "url": "%s",\n' "$console_url"
+    printf '      "allUsers": true\n'
+    printf '    }\n'
+    printf '  }\n'
+    printf '}\n'
+  } > "$temp_config" || exit 1
+  chmod 0644 "$temp_config" || exit 1
+  mv -f -- "$temp_config" "$ui_dir/config" || exit 1
+  temp_config=''
 )

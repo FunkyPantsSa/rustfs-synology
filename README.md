@@ -40,10 +40,10 @@ ARM64 版本使用 `--synology-arch armv8`。打包需要 Bash、Python 3 和 ta
 2. 安装向导中可直接修改 **S3 API 端口**（默认 `9000`）、**Web 控制台端口**（默认 `9001`）、**Access Key (AK)** 和 **Secret Key (SK)**。端口范围为 `1024–65535`，两个端口必须不同，请选择未被其他服务占用的端口。AK/SK 必须同时填写或同时留空；AK 至少 3 位、SK 至少 8 位，支持可打印 ASCII 字符（包括引号和 `$` 等符号），不可使用公开默认值 `rustfsadmin`。AK 不能含 `/`，也不能以 RustFS 认证保留的 `keystone:` 开头。SK 使用密码框输入。
 3. AK/SK 均留空时，首次安装自动生成独立随机的 AK（20 位十六进制）和 SK（40 位十六进制）。配置保存在 `/var/packages/rustfs/var/rustfs.env`，权限为 `0600`。通过 SSH 运行下面的命令可读取自己的登录凭据，不要将输出发到公开渠道。
 4. 默认数据目录是套件持久目录 `/var/packages/rustfs/var/data`。如需自定义 `RUSTFS_VOLUMES`，确保该目录已创建并且 `rustfs` 套件用户可写。重要数据请放到有备份策略的共享目录，并在卸载或升级前备份。
-5. 安装后在 **DSM 主菜单 → RustFS** 或 **套件中心 → RustFS → 打开** 进入控制台。需要桌面图标时，从主菜单将 RustFS 拖到桌面（或右键添加快捷方式）。入口使用当前浏览器连接 NAS 的主机名、实际 Web 端口和 `/rustfs/console/` 路径；HTTPS 登录 DSM 也不会误把默认 HTTP 控制台当作 HTTPS。也可直接访问 `http://NAS地址:你设置的Web端口/rustfs/console/`，以设置的 AK/SK 登录。通过配置文件中的 `RUSTFS_ADDRESS`、`RUSTFS_CONSOLE_ADDRESS`、`RUSTFS_ACCESS_KEY`、`RUSTFS_SECRET_KEY` 调整设置后，重启套件即可同步入口端口。设置非空的 `RUSTFS_TLS_PATH` 时入口改用 HTTPS。
+5. 安装后在 **DSM 主菜单 → RustFS** 或 **套件中心 → RustFS → 打开** 进入控制台。需要桌面图标时，从主菜单将 RustFS 拖到桌面（或右键添加快捷方式）。DSM 入口直接打开 `http://NAS地址:你设置的Web端口/rustfs/console/`，不再经过 DSM 5000 端口的中间页面：安装、升级和每次启动时，套件都会按实际 Web 端口和 NAS 地址（优先默认路由源 IP，其次 NAS 主机名）重新生成入口配置；设置非空的 `RUSTFS_TLS_PATH` 时入口自动改用 HTTPS。也可直接访问 `http://NAS地址:你设置的Web端口/rustfs/console/`，以设置的 AK/SK 登录。通过配置文件中的 `RUSTFS_ADDRESS`、`RUSTFS_CONSOLE_ADDRESS`、`RUSTFS_ACCESS_KEY`、`RUSTFS_SECRET_KEY` 调整设置后，重启套件即可同步入口端口；若 DSM 仍显示旧入口，刷新页面或重新登录即可。
 6. 从套件中心启停服务。启动脚本在套件 `var` 目录运行进程，默认观察 5 秒持续存活；这不是 HTTP 就绪保证。启动前错误和程序输出均写入 `/var/packages/rustfs/var/logs/rustfs.log`（日志目录本身不可写时，错误写入 DSM 套件日志）。
 
-DSM 应用注册按 [Synology Desktop Application](https://help.synology.com/developer-guide/integrate_dsm/desktopapp.html) 和 [Application Config](https://help.synology.com/developer-guide/integrate_dsm/config.html) 提供 `dsmuidir`、`dsmappname` 与 `.url` 应用配置。公开 UI 只包含端口和协议，不包含 AK/SK；私有 `rustfs.env` 不放入 Web 目录。注册会创建主菜单入口，用户的桌面快捷方式按 DSM 的个人桌面设置添加。入口要求浏览器能直接访问对应端口；通过 QuickConnect 或反向代理连接 DSM 时，仍需为 RustFS 另行配置可达的地址。
+DSM 应用注册按 [Synology Desktop Application](https://help.synology.com/developer-guide/integrate_dsm/desktopapp.html) 和 [Application Config](https://help.synology.com/developer-guide/integrate_dsm/config.html) 提供 `dsmuidir`、`dsmappname` 与 `.url` 应用配置；部署时按实际 Web 端口和 NAS 地址生成指向 `…/rustfs/console/` 的 `.url`，包内 `3rdparty/rustfs/index.html` 启动页仅作兜底（浏览器按当前连接主机名解析，端口读取自动生成的 `console-settings.js`）。公开 UI 只包含端口和协议，不包含 AK/SK；私有 `rustfs.env` 不放入 Web 目录。注册会创建主菜单入口，用户的桌面快捷方式按 DSM 的个人桌面设置添加。入口要求浏览器能直接访问对应端口；通过 QuickConnect 或反向代理连接 DSM 时，仍需为 RustFS 另行配置可达的地址。
 
 部署配置更新与启停共用 `flock` 串行执行，避免并发配置覆盖、重复启动或在启动途中交错停止；取得锁后重新读取、校验并提交配置，进程身份按系统报告的可执行文件路径核验。DSM 的 `flock` 依赖可参照 [Synology 官方套件脚本示例](https://help.synology.com/developer-guide/synology_package/script_env_var.html)，缺少该命令时脚本会明确报错。macOS 本地回归支持系统自带的 `shlock`。
 
@@ -82,7 +82,7 @@ python3 scripts/test-package.py
 python3 scripts/smoke-test.py dist/rustfs-1.0.7-0004-synology-x86_64.spk
 ```
 
-回归测试覆盖安装/升级向导参数、端口边界和前导零冲突、凭据特殊字符转义及保留格式拒绝、无效输入不改配置、首次凭据生成、旧版双空配置迁移、既有凭据保留、实际子进程收到自定义端口及 AK/SK、延迟崩溃、启动前失败日志、无关 PID/参数保护、并发启停/部署、锁恢复、PID 登记期间的可捕获信号、非普通配置目标拒绝、带空格的符号链接路径，以及两种架构 SPK 中的向导、DSM 应用注册和完整尺寸图标。跳转测试直接执行真实页面脚本，验证 IPv4/IPv6/域名、HTTPS DSM、TLS 控制台、端口升级同步、缓存和错误状态。ELF 专项回归还覆盖截断、越界、架构和入口、PIE/共享库区分、复制期间输入变化、归档失败与发布竞态。生命周期测试需要 C 编译器，用于构建原生 daemon 和缺少 `flock` 时的锁测试夹具；页面脚本测试需要 Node.js 18+，无需 npm 依赖。
+回归测试覆盖安装/升级向导参数、端口边界和前导零冲突、凭据特殊字符转义及保留格式拒绝、无效输入不改配置、首次凭据生成、旧版双空配置迁移、既有凭据保留、实际子进程收到自定义端口及 AK/SK、延迟崩溃、启动前失败日志、无关 PID/参数保护、并发启停/部署、锁恢复、PID 登记期间的可捕获信号、非普通配置目标拒绝、带空格的符号链接路径，以及两种架构 SPK 中的向导、DSM 应用注册和完整尺寸图标。跳转测试直接执行真实页面脚本，验证 IPv4/IPv6/域名、HTTPS DSM、TLS 控制台、端口升级同步、缓存和错误状态；另验证安装/升级/重启后生成的 DSM 入口 `.url` 直接指向实际 Web 控制台端口和 NAS 地址、不含凭据，且非法端口不会发布或残留临时文件。ELF 专项回归还覆盖截断、越界、架构和入口、PIE/共享库区分、复制期间输入变化、归档失败与发布竞态。生命周期测试需要 C 编译器，用于构建原生 daemon 和缺少 `flock` 时的锁测试夹具；页面脚本测试需要 Node.js 18+，无需 npm 依赖。
 
 GitHub Actions 分别在原生 x86_64 / ARM64 Linux runner 上构建，然后从生成的 SPK 解包，通过向导环境变量设置自定义端口及含空格、逗号、引号和 `$` 的 AK/SK，验证启动、S3 HTTP 就绪端点、控制台健康及页面端点、真实 SigV4 ListBuckets 认证、Web 控制台 STS 登录（两者均含错误 SK 拒绝）、留空升级保留配置、升级后修改端口/凭据及入口同步；通过后才上传产物。macOS 本地回归使用测试夹具，真实 smoke 可在匹配架构的 Linux 主机或 Linux 容器中运行。Linux 测试仍不能替代真实 DSM 的向导渲染、主菜单展示和权限验证。
 
