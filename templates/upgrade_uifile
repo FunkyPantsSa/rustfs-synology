@@ -1,0 +1,61 @@
+[
+  {
+    "step_title": "修改 RustFS 部署配置（可选）",
+    "invalid_next_disabled": true,
+    "items": [
+      {
+        "type": "textfield",
+        "desc": "留空保留原端口。填写后替换端口并保留原绑定地址；API/Web 端口必须不同，且未被其他服务占用。",
+        "subitems": [
+          {
+            "key": "wizard_api_port",
+            "desc": "新的 S3 API 端口",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true,
+              "fn": "{var v = String(arguments[0]); return v === '' || (/^[1-9][0-9]{3,4}$/.test(v) && Number(v) >= 1024 && Number(v) <= 65535) ? true : '请输入 1024–65535 的十进制端口，或留空保留';}"
+            }
+          },
+          {
+            "key": "wizard_web_port",
+            "desc": "新的 Web 控制台端口",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true,
+              "fn": "{var v = String(arguments[0]); return v === '' || (/^[1-9][0-9]{3,4}$/.test(v) && Number(v) >= 1024 && Number(v) <= 65535) ? true : '请输入 1024–65535 的十进制端口，或留空保留';}"
+            }
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "同时填写新的 AK 和 SK 以替换凭据；均留空则保留原凭据（旧版双空凭据会自动生成）。不展示原凭据。仅支持可打印 ASCII 字符，不可使用 rustfsadmin。",
+        "subitems": [
+          {
+            "key": "wizard_access_key",
+            "desc": "新的 Access Key (至少 3 位)",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true,
+              "regex": {"expr": "/^(?!keystone:)[ -.0-~]{3,}$/", "errorText": "AK 至少 3 位，仅支持可打印 ASCII 字符，不能包含 / 或以 keystone: 开头"}
+            }
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "subitems": [
+          {
+            "key": "wizard_secret_key",
+            "desc": "新的 Secret Key (至少 8 位)",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true,
+              "regex": {"expr": "/^[ -~]{8,}$/", "errorText": "SK 至少 8 位，仅支持可打印 ASCII 字符"}
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

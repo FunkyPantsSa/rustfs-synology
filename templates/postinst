@@ -2,8 +2,25 @@
 set -eu
 umask 077
 
+PKGDEST="${SYNOPKG_PKGDEST:-/var/packages/rustfs/target}"
 PKGVAR="${SYNOPKG_PKGVAR:-/var/packages/rustfs/var}"
 CONFIG_FILE="$PKGVAR/rustfs.env"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/deploy-config"
+. "$SCRIPT_DIR/package-lock"
+. "$SCRIPT_DIR/sync-console-link"
+LOCK_FILE="$PKGVAR/rustfs.lifecycle.lock"
+temp_config=''
+cleanup() {
+  [ -z "$temp_config" ] || rm -f -- "$temp_config"
+  release_lock
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Validate again before writing, including when a hook is invoked without DSM.
+validate_deployment
 
 random_hex() {
   value="$(od -An -N "$1" -tx1 /dev/urandom | tr -d ' \n')"
@@ -14,43 +31,88 @@ random_hex() {
 }
 
 mkdir -p "$PKGVAR/data" "$PKGVAR/logs"
+acquire_lock
+# Re-read and validate after acquiring the shared deployment/lifecycle lock;
+# another hook may have committed configuration since the initial validation.
+validate_deployment
+
 if [ ! -f "$CONFIG_FILE" ]; then
-  access_key="$(random_hex 10)"
-  secret_key="$(random_hex 20)"
-  cat > "$CONFIG_FILE" <<CONFIG
-# Unique credentials generated on installation. Keep this file private.
-RUSTFS_ACCESS_KEY=$access_key
-RUSTFS_SECRET_KEY=$secret_key
-RUSTFS_ADDRESS=:9000
-RUSTFS_CONSOLE_ADDRESS=:9001
+  access_key="${wizard_access_key:-$(random_hex 10)}"
+  secret_key="${wizard_secret_key:-$(random_hex 20)}"
+  temp_config="$(mktemp "$PKGVAR/.rustfs.env.XXXXXX")"
+  {
+    printf '# RustFS configuration. Keep this file private.\n'
+    shell_assignment RUSTFS_ACCESS_KEY "$access_key"
+    shell_assignment RUSTFS_SECRET_KEY "$secret_key"
+    shell_assignment RUSTFS_ADDRESS ":${wizard_api_port:-9000}"
+    shell_assignment RUSTFS_CONSOLE_ADDRESS ":${wizard_web_port:-9001}"
+    cat <<'CONFIG'
 RUSTFS_CONSOLE_ENABLE=true
 # Leave empty to use this package's persistent var/data directory.
 # For a custom data location, use a path writable by the rustfs package user.
 RUSTFS_VOLUMES=
 CONFIG
+  } > "$temp_config"
 else
   # Revision 0001 shipped an unusable config with both credentials empty.
-  # Complete only that unconfigured state; never rotate an existing credential.
   credential_state="$(
     unset RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY
     . "$CONFIG_FILE"
     if [ -z "${RUSTFS_ACCESS_KEY:-}" ] && [ -z "${RUSTFS_SECRET_KEY:-}" ]; then
       printf unconfigured
+    elif [ "${RUSTFS_ACCESS_KEY:-}" = "$wizard_access_key" ] && [ "${RUSTFS_SECRET_KEY:-}" = "$wizard_secret_key" ]; then
+      printf unchanged
     else
       printf configured
     fi
   )"
-  if [ "$credential_state" = unconfigured ]; then
+  access_key="$wizard_access_key"
+  secret_key="$wizard_secret_key"
+  if [ -z "$access_key$secret_key" ] && [ "$credential_state" = unconfigured ]; then
     access_key="$(random_hex 10)"
     secret_key="$(random_hex 20)"
-    cat >> "$CONFIG_FILE" <<CONFIG
-
-# Initial credentials generated while upgrading the unconfigured 0001 package.
-# These assignments supersede the empty values above; edit this pair to change them.
-RUSTFS_ACCESS_KEY=$access_key
-RUSTFS_SECRET_KEY=$secret_key
-CONFIG
+  elif [ "$credential_state" = unchanged ]; then
+    access_key=''
+    secret_key=''
+  fi
+  new_api_address=''
+  new_web_address=''
+  if [ -n "${wizard_api_port:-}" ]; then
+    candidate="$(address_with_port "$current_api_address" "$wizard_api_port")"
+    [ "$candidate" = "$current_api_address" ] || new_api_address="$candidate"
+  fi
+  if [ -n "${wizard_web_port:-}" ]; then
+    candidate="$(address_with_port "$current_web_address" "$wizard_web_port")"
+    [ "$candidate" = "$current_web_address" ] || new_web_address="$candidate"
+  fi
+  if [ -n "$access_key$secret_key$new_api_address$new_web_address" ]; then
+    temp_config="$(mktemp "$PKGVAR/.rustfs.env.XXXXXX")"
+    cat "$CONFIG_FILE" > "$temp_config"
+    {
+      printf '\n# Settings selected in the DSM deployment wizard; override earlier assignments.\n'
+      if [ -n "$access_key$secret_key" ]; then
+        shell_assignment RUSTFS_ACCESS_KEY "$access_key"
+        shell_assignment RUSTFS_SECRET_KEY "$secret_key"
+      fi
+      if [ -n "$new_api_address" ]; then
+        shell_assignment RUSTFS_ADDRESS "$new_api_address"
+      fi
+      if [ -n "$new_web_address" ]; then
+        shell_assignment RUSTFS_CONSOLE_ADDRESS "$new_web_address"
+      fi
+    } >> "$temp_config"
   fi
 fi
+if [ -n "$temp_config" ]; then
+  sh -n "$temp_config"
+  chmod 600 "$temp_config"
+  mv -f -- "$temp_config" "$CONFIG_FILE"
+  temp_config=''
+fi
 chmod 600 "$CONFIG_FILE"
-printf 'RustFS installed. Unique credentials are stored in %s (mode 0600).\n' "$CONFIG_FILE"
+(
+  unset RUSTFS_CONSOLE_ADDRESS RUSTFS_TLS_PATH
+  . "$CONFIG_FILE"
+  sync_console_link
+)
+printf 'RustFS installed. Credentials and ports are stored in %s (mode 0600).\n' "$CONFIG_FILE"

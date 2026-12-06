@@ -1,0 +1,99 @@
+# Shared by DSM install/upgrade hooks. Wizard values are data, never shell code.
+
+config_error() {
+  message="RustFS configuration: $*"
+  printf '%s\n' "$message" >&2
+  if [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
+    printf '%s\n' "$message" > "$SYNOPKG_TEMP_LOGFILE"
+  fi
+  return 1
+}
+
+validate_port() {
+  case "$2" in
+    '') return 0 ;;
+    *[!0-9]*|0*) config_error "$1 must be a decimal port between 1024 and 65535."; return 1 ;;
+  esac
+  # Bound the length before numeric comparison to avoid shell integer overflow.
+  if [ "${#2}" -gt 5 ] || [ "$2" -lt 1024 ] || [ "$2" -gt 65535 ]; then
+    config_error "$1 must be a decimal port between 1024 and 65535."
+    return 1
+  fi
+}
+
+normalized_port() {
+  # Compare decimal spellings without shell arithmetic or integer overflow.
+  # Existing administrator-managed values may have arbitrarily many zeroes.
+  normalized="$(printf '%s' "$1" | sed 's/^0*//')"
+  printf '%s' "${normalized:-0}"
+}
+
+address_with_port() {
+  case "$1" in
+    *:*) printf '%s:%s' "${1%:*}" "$2" ;;
+    *) printf ':%s' "$2" ;;
+  esac
+}
+
+current_addresses() (
+  unset RUSTFS_ADDRESS RUSTFS_CONSOLE_ADDRESS
+  if { [ -e "$CONFIG_FILE" ] || [ -L "$CONFIG_FILE" ]; } && [ ! -f "$CONFIG_FILE" ]; then
+    config_error 'Existing rustfs.env must be a regular file, not a directory or other special file.'
+    exit 1
+  fi
+  if [ -f "$CONFIG_FILE" ]; then
+    if ! sh -n "$CONFIG_FILE" >/dev/null 2>&1; then
+      config_error 'Existing rustfs.env has invalid shell syntax; fix it before deploying.'
+      exit 1
+    fi
+    . "$CONFIG_FILE"
+  fi
+  printf '%s\n%s\n' "${RUSTFS_ADDRESS:-:9000}" "${RUSTFS_CONSOLE_ADDRESS:-:9001}"
+)
+
+validate_deployment() {
+  LC_ALL=C
+  export LC_ALL
+  wizard_access_key="${wizard_access_key:-}"
+  wizard_secret_key="${wizard_secret_key:-}"
+  validate_port 'S3 API port' "${wizard_api_port:-}" || return 1
+  validate_port 'Web console port' "${wizard_web_port:-}" || return 1
+  if [ -n "${wizard_access_key:-}" ] || [ -n "${wizard_secret_key:-}" ]; then
+    if [ "${#wizard_access_key}" -lt 3 ] || [ "${#wizard_secret_key}" -lt 8 ]; then
+      config_error 'Supply both AK (at least 3 characters) and SK (at least 8 characters), or leave both blank.'
+      return 1
+    fi
+    # Single-line printable ASCII keeps credentials portable across DSM and S3 clients.
+    case "$wizard_access_key$wizard_secret_key" in
+      *[!\ -~]*) config_error 'AK and SK must contain only printable ASCII characters.'; return 1 ;;
+    esac
+    case "$wizard_access_key" in
+      */*) config_error 'AK must not contain /, which separates SigV4 credential scope fields.'; return 1 ;;
+      keystone:*) config_error 'AK must not use the keystone: prefix reserved by RustFS authentication.'; return 1 ;;
+    esac
+    if [ "$wizard_access_key" = rustfsadmin ] || [ "$wizard_secret_key" = rustfsadmin ]; then
+      config_error 'Choose custom AK and SK instead of the public rustfsadmin default.'
+      return 1
+    fi
+  fi
+  addresses="$(current_addresses)" || return 1
+  current_api_address="$(printf '%s\n' "$addresses" | sed -n '1p')"
+  current_web_address="$(printf '%s\n' "$addresses" | sed -n '2p')"
+  api_port="${wizard_api_port:-${current_api_address##*:}}"
+  web_port="${wizard_web_port:-${current_web_address##*:}}"
+  # Leave an untouched administrator-managed configuration alone on upgrade.
+  if [ -n "${wizard_api_port:-}${wizard_web_port:-}" ]; then
+    api_port="$(normalized_port "$api_port")"
+    web_port="$(normalized_port "$web_port")"
+    if [ "$api_port" = "$web_port" ]; then
+      config_error 'S3 API and Web console ports must be different.'
+      return 1
+    fi
+  fi
+}
+
+shell_assignment() {
+  printf "%s='" "$1"
+  printf '%s' "$2" | sed "s/'/'\\\\''/g"
+  printf "'\n"
+}

@@ -1,0 +1,12 @@
+{
+  ".url": {
+    "com.rustfs.console": {
+      "type": "url",
+      "icon": "images/rustfs_{0}.png",
+      "title": "RustFS",
+      "desc": "RustFS Web Console",
+      "url": "3rdparty/rustfs/index.html",
+      "allUsers": true
+    }
+  }
+}

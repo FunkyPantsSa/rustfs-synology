@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+PKGVAR="${SYNOPKG_PKGVAR:-/var/packages/rustfs/var}"
+CONFIG_FILE="$PKGVAR/rustfs.env"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/deploy-config"
+validate_deployment

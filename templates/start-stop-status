@@ -9,23 +9,58 @@ CONFIG_FILE="$PKGVAR/rustfs.env"
 PID_FILE="$PKGVAR/rustfs.pid"
 LOG_DIR="$PKGVAR/logs"
 LOG_FILE="$LOG_DIR/rustfs.log"
+LOCK_FILE="$PKGVAR/rustfs.lifecycle.lock"
+# /var and the DSM target directory may be symlinks. Kernel executable paths
+# contain their resolved directory names, not necessarily the invocation path.
+DAEMON_DIR="$(CDPATH= cd -P -- "$(dirname -- "$DAEMON")" 2>/dev/null && pwd -P)" || DAEMON_DIR="${DAEMON%/*}"
+DAEMON_REAL="$DAEMON_DIR/${DAEMON##*/}"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/package-lock"
+. "$SCRIPT_DIR/sync-console-link"
+launch_pending=0
+started_pid=''
+pending_signal=''
+
+cleanup() {
+  # Only a PID assigned from this launch is safe to signal here. Once committed,
+  # leave the daemon registered so a later start/stop can recover interrupted starts.
+  if [ "$launch_pending" = 1 ] && [ -n "$started_pid" ]; then
+    kill -TERM "$started_pid" 2>/dev/null || true
+    rm -f -- "$PID_FILE"
+  fi
+  release_lock
+}
+
+handle_signal() {
+  if [ "$launch_pending" = 1 ]; then
+    # Do not exit between fork and saving $!: an older background job is not ours.
+    pending_signal="${pending_signal:-$1}"
+  else
+    exit "$1"
+  fi
+}
+
+trap cleanup EXIT
+trap 'handle_signal 129' HUP
+trap 'handle_signal 130' INT
+trap 'handle_signal 143' TERM
 
 is_running() {
-  [ -r "$PID_FILE" ] || return 1
+  [ -f "$PID_FILE" ] && [ -r "$PID_FILE" ] || return 1
   pid="$(cat "$PID_FILE" 2>/dev/null || true)"
   case "$pid" in
-    ''|*[!0-9]*|0|1) return 1 ;;
+    ''|*[!0-9]*|0*|1) return 1 ;;
   esac
   kill -0 "$pid" 2>/dev/null || return 1
   if [ -d /proc ]; then
-    [ -r "/proc/$pid/cmdline" ] || return 1
-    cmdline="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+    executable="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
   else
-    # Also allow the lifecycle regression tests to run on macOS.
-    cmdline="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+    executable="$(ps -ww -p "$pid" -o comm= 2>/dev/null || true)"
   fi
-  case "$cmdline" in
-    *"$DAEMON"*) return 0 ;;
+  # argv can mention any path. Only the kernel-reported executable identifies
+  # this service; Linux appends " (deleted)" to an unlinked running binary.
+  case "$executable" in
+    "$DAEMON_REAL"|"$DAEMON_REAL (deleted)"|"$DAEMON") return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -66,13 +101,14 @@ load_config() {
 }
 
 start() {
-  if is_running; then
-    echo "RustFS is already running."
-    return 0
-  fi
   if ! mkdir -p "$LOG_DIR" || ! ( : >> "$LOG_FILE" ); then
     echo "RustFS cannot write its log directory as $(id -un): $LOG_DIR" >&2
     return 1
+  fi
+  acquire_lock || return 1
+  if is_running; then
+    echo "RustFS is already running."
+    return 0
   fi
   if ! rm -f "$PID_FILE"; then
     log_message "RustFS cannot remove its stale PID file: $PID_FILE"
@@ -83,6 +119,10 @@ start() {
     return 1
   fi
   load_config || return 1
+  # Reflect manual port/TLS edits in the DSM shortcut before launching.
+  if ! sync_console_link >> "$LOG_FILE" 2>&1; then
+    log_message 'RustFS console shortcut could not be updated; inspect the service log.'
+  fi
   if [ "$RUSTFS_VOLUMES" = "$PKGVAR/data" ] && ! mkdir -p "$PKGVAR/data"; then
     log_message "RustFS cannot create its data directory: $PKGVAR/data"
     return 1
@@ -92,7 +132,7 @@ start() {
     return 1
   fi
   log_message "Starting RustFS as $(id -un) on $(uname -m)."
-  if ! "$DAEMON" --version >> "$LOG_FILE" 2>&1; then
+  if ! "$DAEMON" --version >> "$LOG_FILE" 2>&1 9>&-; then
     log_message "RustFS binary cannot execute on this NAS; check CPU architecture and $LOG_FILE."
     return 1
   fi
@@ -102,14 +142,17 @@ start() {
     log_message "RustFS cannot create its PID file as $(id -un): $PID_FILE"
     return 1
   fi
-  nohup "$DAEMON" server >> "$LOG_FILE" 2>&1 </dev/null &
+  # A daemon inheriting descriptor 9 would keep the lifecycle lock forever.
+  launch_pending=1
+  nohup "$DAEMON" server >> "$LOG_FILE" 2>&1 </dev/null 9>&- &
   started_pid="$!"
+  if [ -n "$pending_signal" ]; then exit "$pending_signal"; fi
   if ! printf '%s\n' "$started_pid" > "$PID_FILE"; then
-    # This is the child just launched here, not a PID read from an old file.
-    kill -TERM "$started_pid" 2>/dev/null || true
     log_message "RustFS cannot save its PID: $PID_FILE"
     return 1
   fi
+  launch_pending=0
+  if [ -n "$pending_signal" ]; then exit "$pending_signal"; fi
   i=0
   while [ "$i" -lt "$RUSTFS_STARTUP_SECONDS" ]; do
     sleep 1
@@ -124,13 +167,23 @@ start() {
 }
 
 stop() {
+  if [ ! -d "$PKGVAR" ]; then
+    echo "RustFS is not running."
+    return 0
+  fi
+  acquire_lock || return 1
   if ! is_running; then
     rm -f "$PID_FILE"
     echo "RustFS is not running."
     return 0
   fi
-  pid="$(cat "$PID_FILE")"
-  kill -TERM "$pid"
+  # Use the PID whose executable was checked; do not read a new target to kill.
+  if ! kill -TERM "$pid" 2>/dev/null; then
+    if is_running; then
+      echo "RustFS cannot signal its running process (PID $pid)." >&2
+      return 1
+    fi
+  fi
   i=0
   while [ "$i" -lt 60 ]; do
     if ! is_running; then
@@ -164,7 +217,7 @@ case "${1:-}" in
   stop) stop ;;
   status)
     if is_running; then
-      echo "RustFS is running (PID $(cat "$PID_FILE"))."
+      echo "RustFS is running (PID $pid)."
       exit 0
     fi
     echo "RustFS is stopped."

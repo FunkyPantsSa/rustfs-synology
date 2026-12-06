@@ -1,0 +1,38 @@
+# Publish only non-secret connection settings for the DSM console shortcut.
+# The package user owns target/ui (conf/privilege); no root hook is needed.
+sync_console_link() (
+  console_port="${RUSTFS_CONSOLE_ADDRESS:-:9001}"
+  console_port="${console_port##*:}"
+  case "$console_port" in
+    ''|*[!0-9]*) echo 'RustFS console shortcut: invalid Web console port.' >&2; exit 1 ;;
+  esac
+  console_port="$(printf '%s' "$console_port" | sed 's/^0*//')"
+  if [ -z "$console_port" ] || [ "${#console_port}" -gt 5 ] ||
+     [ "$console_port" -lt 1 ] || [ "$console_port" -gt 65535 ]; then
+    echo 'RustFS console shortcut: invalid Web console port.' >&2
+    exit 1
+  fi
+  console_protocol=http
+  if [ -n "${RUSTFS_TLS_PATH:-}" ]; then console_protocol=https; fi
+  ui_dir="$PKGDEST/ui"
+  if [ ! -d "$ui_dir" ]; then
+    echo "RustFS console shortcut: missing UI directory: $ui_dir" >&2
+    exit 1
+  fi
+  temp_link=''
+  cleanup_link() {
+    case "$temp_link" in
+      "$ui_dir"/.console-settings.*) rm -f -- "$temp_link" ;;
+    esac
+  }
+  trap cleanup_link EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  temp_link="$(mktemp "$ui_dir/.console-settings.XXXXXX")" || exit 1
+  # The UI directory is served by DSM. Never copy/source rustfs.env there.
+  printf 'window.RUSTFS_CONSOLE_PORT = %s;\nwindow.RUSTFS_CONSOLE_PROTOCOL = "%s";\n' "$console_port" "$console_protocol" > "$temp_link" || exit 1
+  chmod 0644 "$temp_link" || exit 1
+  mv -f -- "$temp_link" "$ui_dir/console-settings.js" || exit 1
+  temp_link=''
+)

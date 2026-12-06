@@ -13,7 +13,7 @@ USAGE
 BINARY=""
 SYN_ARCH=""
 VERSION="1.0.7"
-REVISION="0002"
+REVISION="0004"
 OUTPUT_DIR="dist"
 
 while (($#)); do
@@ -72,50 +72,77 @@ esac
   exit 2
 }
 
-# Reject macOS executables, scripts, truncated ELF files, and the wrong CPU.
-ELF_HEADER="$(od -An -N 20 -tx1 "$BINARY" | tr -d ' \n')"
-[[ ${#ELF_HEADER} -eq 40 && "$ELF_HEADER" == 7f454c46020101* ]] || {
-  printf 'Binary must be a 64-bit little-endian Linux ELF executable: %s\n' "$BINARY" >&2
-  exit 1
-}
-case "${ELF_HEADER:32:4}" in
-  0200|0300) ;;
-  *) printf 'ELF input must be an executable or PIE binary.\n' >&2; exit 1 ;;
-esac
-case "$SYN_ARCH:${ELF_HEADER:36:4}" in
-  x86_64:3e00|armv8:b700) ;;
-  *) printf 'ELF CPU does not match Synology architecture %s.\n' "$SYN_ARCH" >&2; exit 1 ;;
-esac
-
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
+command -v python3 >/dev/null 2>&1 || { printf 'Python 3 is required to validate ELF binaries.\n' >&2; exit 1; }
+python3 "$SCRIPT_DIR/validate-elf.py" --binary="$BINARY" --synology-arch="$SYN_ARCH"
 OUTPUT_DIR="$(mkdir -p -- "$OUTPUT_DIR" && cd -- "$OUTPUT_DIR" && pwd -P)"
 SPK_NAME="rustfs-${VERSION}-${REVISION}-synology-${SYN_ARCH}.spk"
 OUTPUT_FILE="$OUTPUT_DIR/$SPK_NAME"
-[[ ! -e "$OUTPUT_FILE" ]] || { printf 'Refusing to overwrite existing package: %s\n' "$OUTPUT_FILE" >&2; exit 1; }
+[[ ! -e "$OUTPUT_FILE" && ! -L "$OUTPUT_FILE" ]] || { printf 'Refusing to overwrite existing package: %s\n' "$OUTPUT_FILE" >&2; exit 1; }
 
 TMP_ROOT="${TMPDIR:-/tmp}"
 TMP_ROOT="$(cd -- "$TMP_ROOT" && pwd -P)"
 TMP_DIR="$(mktemp -d "${TMP_ROOT%/}/rustfs-spk.XXXXXX")"
+OUTPUT_TMP=""
 cleanup() {
   case "$TMP_DIR" in
     "${TMP_ROOT%/}"/rustfs-spk.*) rm -rf -- "$TMP_DIR" ;;
     *) printf 'Refusing to remove unexpected temporary path: %s\n' "$TMP_DIR" >&2 ;;
   esac
+  case "$OUTPUT_TMP" in
+    "") ;;
+    "$OUTPUT_DIR"/.rustfs-spk.*) rm -rf -- "$OUTPUT_TMP" ;;
+    *) printf 'Refusing to remove unexpected output staging path: %s\n' "$OUTPUT_TMP" >&2 ;;
+  esac
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 STAGE="$TMP_DIR/spk"
 PAYLOAD="$TMP_DIR/payload"
-mkdir -p "$STAGE/scripts" "$STAGE/conf" "$PAYLOAD/bin"
-chmod 0755 "$STAGE" "$STAGE/scripts" "$STAGE/conf" "$PAYLOAD" "$PAYLOAD/bin"
+mkdir -p "$STAGE/scripts" "$STAGE/conf" "$STAGE/WIZARD_UIFILES" "$PAYLOAD/bin" "$PAYLOAD/ui/images"
+chmod 0755 "$STAGE" "$STAGE/scripts" "$STAGE/conf" "$STAGE/WIZARD_UIFILES" "$PAYLOAD" "$PAYLOAD/bin" "$PAYLOAD/ui" "$PAYLOAD/ui/images"
+for ui_file in config index.html launcher.js launcher.css; do
+  cp "$PROJECT_DIR/templates/ui/$ui_file" "$PAYLOAD/ui/$ui_file"
+  chmod 0644 "$PAYLOAD/ui/$ui_file"
+done
+# A first-start fallback, replaced atomically by install/upgrade and every start.
+printf 'window.RUSTFS_CONSOLE_PORT = 9001;\nwindow.RUSTFS_CONSOLE_PROTOCOL = "http";\n' > "$PAYLOAD/ui/console-settings.js"
+chmod 0644 "$PAYLOAD/ui/console-settings.js"
+for size in 16 24 32 48 64 72 256; do
+  icon="$PROJECT_DIR/assets/dsm/rustfs_${size}.png"
+  [[ -f "$icon" ]] || { printf 'Required DSM icon is missing: %s\n' "$icon" >&2; exit 1; }
+  cp "$icon" "$PAYLOAD/ui/images/rustfs_${size}.png"
+  chmod 0644 "$PAYLOAD/ui/images/rustfs_${size}.png"
+done
 cp -- "$BINARY" "$PAYLOAD/bin/rustfs"
 chmod 0755 "$PAYLOAD/bin/rustfs"
-cp "$PROJECT_DIR/templates/start-stop-status" "$STAGE/scripts/start-stop-status"
-cp "$PROJECT_DIR/templates/postinst" "$STAGE/scripts/postinst"
-cp "$PROJECT_DIR/templates/postuninst" "$STAGE/scripts/postuninst"
+# Validate the bytes actually packaged as well as the source, which may change
+# between the initial check and the copy. The private copy is never executed.
+python3 "$SCRIPT_DIR/validate-elf.py" --binary="$PAYLOAD/bin/rustfs" --synology-arch="$SYN_ARCH"
+for hook in start-stop-status preinst postinst preupgrade postupgrade postuninst; do
+  cp "$PROJECT_DIR/templates/$hook" "$STAGE/scripts/$hook"
+  chmod 0755 "$STAGE/scripts/$hook"
+done
+for helper in deploy-config package-lock sync-console-link; do
+  cp "$PROJECT_DIR/templates/$helper" "$STAGE/scripts/$helper"
+  chmod 0644 "$STAGE/scripts/$helper"
+done
 cp "$PROJECT_DIR/templates/privilege" "$STAGE/conf/privilege"
-chmod 0755 "$STAGE/scripts/start-stop-status" "$STAGE/scripts/postinst" "$STAGE/scripts/postuninst"
+for wizard in install_uifile upgrade_uifile; do
+  cp "$PROJECT_DIR/templates/$wizard" "$STAGE/WIZARD_UIFILES/$wizard"
+  chmod 0644 "$STAGE/WIZARD_UIFILES/$wizard"
+done
+SPK_ITEMS=(INFO package.tgz scripts conf WIZARD_UIFILES)
+# Never publish a package that silently omits the bundled RustFS icons.
+for icon in PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG; do
+  [[ -f "$PROJECT_DIR/assets/$icon" ]] || { printf 'Required package icon is missing: %s\n' "$icon" >&2; exit 1; }
+  cp "$PROJECT_DIR/assets/$icon" "$STAGE/$icon"
+  chmod 0644 "$STAGE/$icon"
+  SPK_ITEMS+=("$icon")
+done
 
 cat > "$STAGE/INFO" <<INFO
 package="rustfs"
@@ -129,14 +156,32 @@ support_url="https://github.com/rustfs/rustfs/issues"
 os_min_ver="7.0-40000"
 startable="yes"
 ctl_stop="yes"
+silent_install="no"
+silent_upgrade="no"
+dsmuidir="ui"
+dsmappname="com.rustfs.console"
 thirdparty="yes"
 INFO
 
 chmod 0644 "$STAGE/INFO" "$STAGE/conf/privilege"
 # Avoid AppleDouble metadata when building on macOS.
 export COPYFILE_DISABLE=1 COPY_EXTENDED_ATTRIBUTES_DISABLE=1
-# Synology SPK is an outer tar archive containing INFO, package.tgz, scripts/, and conf/.
-tar -czf "$STAGE/package.tgz" -C "$PAYLOAD" bin
+# Synology SPK includes deployment wizards and both Package Center / DSM UI icons.
+tar -czf "$STAGE/package.tgz" -C "$PAYLOAD" bin ui
 chmod 0644 "$STAGE/package.tgz"
-tar -cf "$OUTPUT_FILE" -C "$STAGE" INFO package.tgz scripts conf
+# Keep incomplete archives private and publish without an overwrite race. The
+# staging directory is on the output filesystem so link(2) is atomic there.
+OUTPUT_TMP="$(mktemp -d "$OUTPUT_DIR/.rustfs-spk.XXXXXX")"
+tar -cf "$OUTPUT_TMP/$SPK_NAME" -C "$STAGE" "${SPK_ITEMS[@]}"
+python3 - "$OUTPUT_TMP/$SPK_NAME" "$OUTPUT_FILE" <<'PY'
+import os
+import sys
+
+try:
+    os.link(sys.argv[1], sys.argv[2])
+except FileExistsError:
+    sys.exit('Refusing to overwrite existing package: ' + sys.argv[2])
+except OSError as error:
+    sys.exit('Cannot publish package: ' + str(error))
+PY
 printf 'Created %s\n' "$OUTPUT_FILE"

@@ -1,0 +1,44 @@
+# Shared lifecycle/configuration lock. Callers install EXIT/signal traps and
+# release this lock after their complete read/validate/update operation.
+lock_kind=''
+
+release_lock() {
+  if [ "$lock_kind" = flock ]; then
+    exec 9>&-
+  elif [ "$lock_kind" = shlock ]; then
+    # shlock detects dead owners itself. Never remove somebody else's lock.
+    lock_owner="$(cat "$LOCK_FILE" 2>/dev/null || true)"
+    if [ "$lock_owner" = "$$" ]; then rm -f -- "$LOCK_FILE"; fi
+  fi
+  lock_kind=''
+}
+
+acquire_lock() {
+  if command -v flock >/dev/null 2>&1; then
+    # Keep this inode: unlinking a flock file would let two locks coexist.
+    if ! ( : >> "$LOCK_FILE" ); then
+      echo "RustFS cannot create its lifecycle lock: $LOCK_FILE" >&2
+      return 1
+    fi
+    exec 9>> "$LOCK_FILE"
+    lock_backend=flock
+  elif [ "$(uname -s)" = Darwin ] && command -v shlock >/dev/null 2>&1; then
+    # BSD development hosts use their native, stale-owner-aware lock utility.
+    lock_backend=shlock
+  else
+    echo 'RustFS requires flock to serialize package deployment/start/stop operations.' >&2
+    return 1
+  fi
+  lock_wait=0
+  while [ "$lock_wait" -lt 70 ]; do
+    if { [ "$lock_backend" = flock ] && flock -n 9; } ||
+       { [ "$lock_backend" = shlock ] && shlock -p "$$" -f "$LOCK_FILE"; }; then
+      lock_kind="$lock_backend"
+      return 0
+    fi
+    sleep 1
+    lock_wait=$((lock_wait + 1))
+  done
+  echo 'RustFS timed out waiting for another deployment/start/stop operation.' >&2
+  return 1
+}

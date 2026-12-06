@@ -1,0 +1,61 @@
+[
+  {
+    "step_title": "RustFS 端口与登录凭据",
+    "invalid_next_disabled": true,
+    "items": [
+      {
+        "type": "textfield",
+        "desc": "设置 S3 API 和 Web 控制台端口（1024–65535，两个端口必须不同，且未被其他服务占用）。",
+        "subitems": [
+          {
+            "key": "wizard_api_port",
+            "desc": "S3 API 端口",
+            "defaultValue": "9000",
+            "validator": {
+              "allowBlank": false,
+              "fn": "{var v = String(arguments[0]); return /^[1-9][0-9]{3,4}$/.test(v) && Number(v) >= 1024 && Number(v) <= 65535 ? true : '请输入 1024–65535 的十进制端口';}"
+            }
+          },
+          {
+            "key": "wizard_web_port",
+            "desc": "Web 控制台端口",
+            "defaultValue": "9001",
+            "validator": {
+              "allowBlank": false,
+              "fn": "{var v = String(arguments[0]); return /^[1-9][0-9]{3,4}$/.test(v) && Number(v) >= 1024 && Number(v) <= 65535 ? true : '请输入 1024–65535 的十进制端口';}"
+            }
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "AK 和 SK 请同时填写；均留空则生成独立随机凭据。仅支持可打印 ASCII 字符，不可使用 rustfsadmin。",
+        "subitems": [
+          {
+            "key": "wizard_access_key",
+            "desc": "Access Key (AK，至少 3 位)",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true,
+              "regex": {"expr": "/^(?!keystone:)[ -.0-~]{3,}$/", "errorText": "AK 至少 3 位，仅支持可打印 ASCII 字符，不能包含 / 或以 keystone: 开头"}
+            }
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "subitems": [
+          {
+            "key": "wizard_secret_key",
+            "desc": "Secret Key (SK，至少 8 位)",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true,
+              "regex": {"expr": "/^[ -~]{8,}$/", "errorText": "SK 至少 8 位，仅支持可打印 ASCII 字符"}
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

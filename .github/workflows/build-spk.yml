@@ -39,10 +39,14 @@ jobs:
         run: |
           set -euo pipefail
           bash -n scripts/build-spk.sh
-          for script in templates/start-stop-status templates/postinst templates/postuninst; do
+          for script in templates/start-stop-status templates/package-lock templates/deploy-config templates/sync-console-link templates/preinst templates/postinst templates/preupgrade templates/postupgrade templates/postuninst; do
             sh -n "$script"
           done
-          python3 -m json.tool templates/privilege >/dev/null
+          for data in templates/privilege templates/install_uifile templates/upgrade_uifile templates/ui/config; do
+            python3 -m json.tool "$data" >/dev/null
+          done
+          node --test scripts/test-launcher.js
+          python3 scripts/test-elf.py
           python3 scripts/test-package.py
 
       - name: Download and verify RustFS release binary
