@@ -3,6 +3,7 @@ name: Build Synology SPK
 on:
   push:
     branches: [dev]
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       rustfs_version:
@@ -29,7 +30,7 @@ jobs:
             upstream_arch: aarch64
             runner: ubuntu-24.04-arm
     env:
-      RUSTFS_VERSION: ${{ github.event.inputs.rustfs_version || '1.0.7' }}
+      RUSTFS_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (github.event.inputs.rustfs_version || '1.0.7') }}
     steps:
       - name: Check out packaging scripts
         uses: actions/checkout@v4
@@ -92,3 +93,62 @@ jobs:
           path: dist/out/*.spk
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      RUSTFS_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (github.event.inputs.rustfs_version || '1.0.7') }}
+    steps:
+      - name: Download SPK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rustfs-*-synology-*
+          merge-multiple: true
+          path: dist/out
+
+      - name: Generate checksums and release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RUSTFS_VERSION#v}"
+          ls -lh dist/out
+          (cd dist/out && sha256sum *.spk > SHA256SUMS)
+          {
+            echo "## RustFS ${version} · Synology DSM 7 原生套件"
+            echo ""
+            echo "- 原生 DSM 7 套件，支持 x86_64 与 armv8 双架构"
+            echo "- 安装/升级配置向导：S3 API 端口、Web 控制台端口、AK/SK"
+            echo "- DSM 入口直达 Web 控制台，不经过中间页面"
+            echo "- 凭据自动生成，私有配置 0600 存放，公开 UI 零凭据"
+            echo "- 完整回归测试与真实 SigV4 / STS 认证验证"
+            echo ""
+            echo "## 安装"
+            echo ""
+            echo '```text'
+            echo "1. 下载对应架构的 .spk"
+            echo "2. DSM「套件中心」→ 手动安装，按向导设置端口与 AK/SK（留空自动生成）"
+            echo "3. DSM 主菜单 → RustFS 直接进入 Web 控制台"
+            echo '```'
+            echo ""
+            echo "## SHA256 校验"
+            echo ""
+            echo '```'
+            cat dist/out/SHA256SUMS
+            echo '```'
+          } > dist/out/RELEASE_NOTES.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: RustFS ${{ env.RUSTFS_VERSION }}
+          body_path: dist/out/RELEASE_NOTES.md
+          files: |
+            dist/out/*.spk
+            dist/out/SHA256SUMS
+          fail_on_unmatched_files: true
