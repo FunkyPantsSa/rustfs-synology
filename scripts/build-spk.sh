@@ -6,14 +6,14 @@ usage() {
 Build a Synology SPK containing a prebuilt RustFS binary.
 
 Usage:
-  scripts/build-spk.sh --binary PATH --synology-arch x86_64|armv8 [--version X.Y.Z] [--revision NNNN] [--output-dir DIR]
+  scripts/build-spk.sh --binary PATH --synology-arch x86_64|armv8 [--version X.Y.Z] [--build-date YYYYMMDD] [--output-dir DIR]
 USAGE
 }
 
 BINARY=""
 SYN_ARCH=""
 VERSION="1.0.7"
-REVISION="0004"
+BUILD_DATE="$(TZ=Asia/Shanghai date +%Y%m%d)"
 OUTPUT_DIR="dist"
 
 while (($#)); do
@@ -33,9 +33,9 @@ while (($#)); do
       VERSION="${2#v}"
       shift 2
       ;;
-    --revision)
+    --build-date)
       (($# >= 2)) || { usage >&2; exit 2; }
-      REVISION="$2"
+      BUILD_DATE="$2"
       shift 2
       ;;
     --output-dir)
@@ -67,17 +67,17 @@ esac
   exit 2
 }
 
-[[ "$REVISION" =~ ^[0-9]{4}$ && "$REVISION" != 0000 ]] || {
-  printf 'Revision must be four digits greater than 0000; got: %s\n' "$REVISION" >&2
-  exit 2
-}
-
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 command -v python3 >/dev/null 2>&1 || { printf 'Python 3 is required to validate ELF binaries.\n' >&2; exit 1; }
+if ! [[ "$BUILD_DATE" =~ ^[0-9]{8}$ ]] ||
+   ! python3 -c 'import datetime, sys; datetime.datetime.strptime(sys.argv[1], "%Y%m%d")' "$BUILD_DATE" 2>/dev/null; then
+  printf 'Build date must be a valid date in YYYYMMDD format; got: %s\n' "$BUILD_DATE" >&2
+  exit 2
+fi
 python3 "$SCRIPT_DIR/validate-elf.py" --binary="$BINARY" --synology-arch="$SYN_ARCH"
 OUTPUT_DIR="$(mkdir -p -- "$OUTPUT_DIR" && cd -- "$OUTPUT_DIR" && pwd -P)"
-SPK_NAME="rustfs-${VERSION}-${REVISION}-synology-${SYN_ARCH}.spk"
+SPK_NAME="rustfs-${VERSION}-${BUILD_DATE}-synology-${SYN_ARCH}.spk"
 OUTPUT_FILE="$OUTPUT_DIR/$SPK_NAME"
 [[ ! -e "$OUTPUT_FILE" && ! -L "$OUTPUT_FILE" ]] || { printf 'Refusing to overwrite existing package: %s\n' "$OUTPUT_FILE" >&2; exit 1; }
 
@@ -109,7 +109,7 @@ for ui_file in config index.html launcher.js launcher.css; do
   chmod 0644 "$PAYLOAD/ui/$ui_file"
 done
 # A first-start fallback, replaced atomically by install/upgrade and every start.
-printf 'window.RUSTFS_CONSOLE_PORT = 9001;\nwindow.RUSTFS_CONSOLE_PROTOCOL = "http";\n' > "$PAYLOAD/ui/console-settings.js"
+printf 'window.RUSTFS_CONSOLE_PORT = 30901;\nwindow.RUSTFS_CONSOLE_PROTOCOL = "http";\n' > "$PAYLOAD/ui/console-settings.js"
 chmod 0644 "$PAYLOAD/ui/console-settings.js"
 for size in 16 24 32 48 64 72 256; do
   icon="$PROJECT_DIR/assets/dsm/rustfs_${size}.png"
@@ -131,10 +131,8 @@ for helper in deploy-config package-lock sync-console-link; do
   chmod 0644 "$STAGE/scripts/$helper"
 done
 cp "$PROJECT_DIR/templates/privilege" "$STAGE/conf/privilege"
-for wizard in install_uifile upgrade_uifile; do
-  cp "$PROJECT_DIR/templates/$wizard" "$STAGE/WIZARD_UIFILES/$wizard"
-  chmod 0644 "$STAGE/WIZARD_UIFILES/$wizard"
-done
+cp "$PROJECT_DIR/templates/install_uifile.sh" "$STAGE/WIZARD_UIFILES/install_uifile.sh"
+chmod 0755 "$STAGE/WIZARD_UIFILES/install_uifile.sh"
 SPK_ITEMS=(INFO package.tgz scripts conf WIZARD_UIFILES)
 # Never publish a package that silently omits the bundled RustFS icons.
 for icon in PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG; do
@@ -146,21 +144,23 @@ done
 
 cat > "$STAGE/INFO" <<INFO
 package="rustfs"
-version="${VERSION}-${REVISION}"
+version="${VERSION}-${BUILD_DATE}"
 displayname="RustFS"
 arch="${SYN_ARCH}"
-description="S3-compatible object storage server"
-maintainer="RustFS"
-maintainer_url="https://github.com/rustfs/rustfs"
-support_url="https://github.com/rustfs/rustfs/issues"
+description="S3-compatible object storage server. RustFS ${BUILD_DATE}. Upstream: rustfs/rustfs (https://github.com/rustfs/rustfs). Synology package: https://github.com/FunkyPantsSa/rustfs-synology. Default data: /var/packages/rustfs/var/data."
+description_chs="S3 兼容对象存储。RustFS ${BUILD_DATE}。上游项目 rustfs/rustfs (https://github.com/rustfs/rustfs)。套件仓库 https://github.com/FunkyPantsSa/rustfs-synology。默认数据目录 /var/packages/rustfs/var/data。"
+maintainer="rustfs"
+maintainer_url="https://github.com/FunkyPantsSa/rustfs-synology"
+distributor="FunkyPantsSa/rustfs-synology"
+distributor_url="https://github.com/FunkyPantsSa/rustfs-synology"
+helpurl="https://github.com/rustfs/rustfs"
+support_url="https://github.com/FunkyPantsSa/rustfs-synology/issues"
 os_min_ver="7.0-40000"
-startable="yes"
 ctl_stop="yes"
 silent_install="no"
-silent_upgrade="no"
+silent_upgrade="yes"
 dsmuidir="ui"
 dsmappname="com.rustfs.console"
-thirdparty="yes"
 INFO
 
 chmod 0644 "$STAGE/INFO" "$STAGE/conf/privilege"

@@ -3,7 +3,7 @@ name: Build Synology SPK
 on:
   push:
     branches: [dev]
-    tags: ['v*']
+    tags: ['v*-*']
   workflow_dispatch:
     inputs:
       rustfs_version:
@@ -16,8 +16,39 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    name: Resolve upstream version and build date
+    runs-on: ubuntu-24.04
+    outputs:
+      rustfs: ${{ steps.version.outputs.rustfs }}
+      date: ${{ steps.version.outputs.date }}
+    steps:
+      - name: Read version from tag or workflow inputs
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.rustfs_version || '1.0.7' }}
+        run: |
+          set -euo pipefail
+          version="${REQUESTED_VERSION#v}"
+          build_date="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-([0-9]{8})$ ]]; then
+              echo 'Expected a release tag in vX.Y.Z-YYYYMMDD format.' >&2
+              exit 1
+            fi
+            version="${BASH_REMATCH[1]}"
+            build_date="${BASH_REMATCH[2]}"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Expected a stable upstream version in X.Y.Z format.' >&2
+            exit 1
+          fi
+          printf 'rustfs=%s\ndate=%s\n' "$version" "$build_date" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.synology_arch }} SPK
+    needs: version
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -30,7 +61,8 @@ jobs:
             upstream_arch: aarch64
             runner: ubuntu-24.04-arm
     env:
-      RUSTFS_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (github.event.inputs.rustfs_version || '1.0.7') }}
+      RUSTFS_VERSION: ${{ needs.version.outputs.rustfs }}
+      BUILD_DATE: ${{ needs.version.outputs.date }}
     steps:
       - name: Check out packaging scripts
         uses: actions/checkout@v4
@@ -43,7 +75,9 @@ jobs:
           for script in templates/start-stop-status templates/package-lock templates/deploy-config templates/sync-console-link templates/preinst templates/postinst templates/preupgrade templates/postupgrade templates/postuninst; do
             sh -n "$script"
           done
-          for data in templates/privilege templates/install_uifile templates/upgrade_uifile templates/ui/config; do
+          sh -n templates/install_uifile.sh
+          sh templates/install_uifile.sh | python3 -m json.tool >/dev/null
+          for data in templates/privilege templates/ui/config; do
             python3 -m json.tool "$data" >/dev/null
           done
           node --test scripts/test-launcher.js
@@ -54,7 +88,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${RUSTFS_VERSION#v}"
+          version="$RUSTFS_VERSION"
           archive="rustfs-linux-${{ matrix.upstream_arch }}-musl-v${version}.zip"
           base_url="https://github.com/rustfs/rustfs/releases/download/${version}"
           mkdir -p dist/input
@@ -66,7 +100,7 @@ jobs:
             exit 1
           fi
           printf '%s  %s\n' "$expected" "dist/input/$archive" | sha256sum --check --status
-          binary_entry="$(unzip -Z1 "dist/input/$archive" | awk '$0 == "rustfs" || /\/rustfs$/ { print; exit }')"
+          binary_entry="$(unzip -Z1 "dist/input/$archive" | awk '!found && ($0 == "rustfs" || /\/rustfs$/) { print; found=1 }')"
           if [[ -z "$binary_entry" ]]; then
             echo "The release archive does not contain a file named rustfs" >&2
             unzip -Z1 "dist/input/$archive" >&2
@@ -78,6 +112,7 @@ jobs:
             --binary dist/rustfs \
             --synology-arch "${{ matrix.synology_arch }}" \
             --version "$version" \
+            --build-date "$BUILD_DATE" \
             --output-dir dist/out
 
       - name: Smoke test packaged binary on native Linux
@@ -89,7 +124,7 @@ jobs:
       - name: Upload SPK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rustfs-${{ env.RUSTFS_VERSION }}-synology-${{ matrix.synology_arch }}
+          name: rustfs-${{ env.RUSTFS_VERSION }}-${{ env.BUILD_DATE }}-synology-${{ matrix.synology_arch }}
           path: dist/out/*.spk
           if-no-files-found: error
           retention-days: 14
@@ -97,12 +132,13 @@ jobs:
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
-      RUSTFS_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (github.event.inputs.rustfs_version || '1.0.7') }}
+      RUSTFS_VERSION: ${{ needs.version.outputs.rustfs }}
+      BUILD_DATE: ${{ needs.version.outputs.date }}
     steps:
       - name: Download SPK artifacts
         uses: actions/download-artifact@v4
@@ -115,14 +151,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${RUSTFS_VERSION#v}"
           ls -lh dist/out
           (cd dist/out && sha256sum *.spk > SHA256SUMS)
           {
-            echo "## RustFS ${version} · Synology DSM 7 原生套件"
+            echo "## RustFS ${RUSTFS_VERSION} · ${BUILD_DATE} · Synology DSM 7 预发行版"
             echo ""
             echo "- 原生 DSM 7 套件，支持 x86_64 与 armv8 双架构"
-            echo "- 安装/升级配置向导：S3 API 端口、Web 控制台端口、AK/SK"
+            echo "- 首装显示数据路径，预填 S3 API 30900 和 Web 控制台 30901"
+            echo "- DSM 升级跳过配置向导并沿用现有端口、AK/SK 和数据目录"
             echo "- DSM 入口直达 Web 控制台，不经过中间页面"
             echo "- 凭据自动生成，私有配置 0600 存放，公开 UI 零凭据"
             echo "- 完整回归测试与真实 SigV4 / STS 认证验证"
@@ -146,7 +182,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: RustFS ${{ env.RUSTFS_VERSION }}
+          name: RustFS ${{ env.RUSTFS_VERSION }} · ${{ env.BUILD_DATE }}
+          prerelease: true
           body_path: dist/out/RELEASE_NOTES.md
           files: |
             dist/out/*.spk

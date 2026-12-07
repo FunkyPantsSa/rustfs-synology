@@ -47,6 +47,9 @@ current_addresses() (
       exit 1
     fi
     . "$CONFIG_FILE"
+  elif [ "${SYNOPKG_PKG_STATUS:-}" != UPGRADE ]; then
+    printf '%s\n' :30900 :30901
+    exit 0
   fi
   printf '%s\n%s\n' "${RUSTFS_ADDRESS:-:9000}" "${RUSTFS_CONSOLE_ADDRESS:-:9001}"
 )
@@ -54,6 +57,11 @@ current_addresses() (
 validate_deployment() {
   LC_ALL=C
   export LC_ALL
+  if [ "${SYNOPKG_PKG_STATUS:-}" = UPGRADE ]; then
+    # DSM also runs the install hooks on upgrade. Ignore any wizard defaults
+    # carried in from Package Center and keep the persisted settings.
+    unset wizard_api_port wizard_web_port wizard_access_key wizard_secret_key
+  fi
   wizard_access_key="${wizard_access_key:-}"
   wizard_secret_key="${wizard_secret_key:-}"
   validate_port 'S3 API port' "${wizard_api_port:-}" || return 1

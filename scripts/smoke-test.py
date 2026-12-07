@@ -7,8 +7,10 @@ import hmac
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
+import ssl
 import subprocess
 import tarfile
 import tempfile
@@ -56,13 +58,16 @@ def main():
 
         api_port, console_port = choose_ports()
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith(('RUSTFS_', 'wizard_', 'SYNOPKG_TEMP_'))}
+               if not key.startswith(('RUSTFS_', 'wizard_', 'SYNOPKG_'))}
         # Cover printable AK punctuation and whitespace in a real SigV4 request.
         access_key = "smoke key,\"quote'-$HOME"
         secret_key = "smoke' secret-$key"
         env.update(SYNOPKG_PKGDEST=str(root / 'target'), SYNOPKG_PKGVAR=str(root / 'var'),
                    wizard_api_port=str(api_port), wizard_web_port=str(console_port),
-                   wizard_access_key=access_key, wizard_secret_key=secret_key)
+                   wizard_access_key=access_key, wizard_secret_key=secret_key,
+                   SYNOPKG_PKG_STATUS='INSTALL')
+        protocol = 'http'
+        tls_context = None
 
         def run(name, *arguments, check=True):
             return subprocess.run(['sh', str(root / 'scripts' / name), *arguments],
@@ -75,7 +80,7 @@ def main():
                 if run('start-stop-status', 'status', check=False).returncode:
                     raise RuntimeError('Packaged RustFS process exited before becoming ready')
                 try:
-                    with urllib.request.urlopen(url, timeout=2) as response:
+                    with urllib.request.urlopen(url, timeout=2, context=tls_context) as response:
                         if response.status == 200:
                             print(f'HTTP 200: {url}', flush=True)
                             return
@@ -114,11 +119,11 @@ def main():
             request_headers['Authorization'] = (
                 f'AWS4-HMAC-SHA256 Credential={access_key}/{scope}, '
                 f'SignedHeaders={signed_headers}, Signature={signature}')
-            request = urllib.request.Request(f'http://{host}/', data=body, method=method,
+            request = urllib.request.Request(f'{protocol}://{host}/', data=body, method=method,
                                              headers=request_headers)
             operation = 'Web console STS login' if console_login else 'S3 ListBuckets'
             try:
-                with urllib.request.urlopen(request, timeout=10) as response:
+                with urllib.request.urlopen(request, timeout=10, context=tls_context) as response:
                     if rejected:
                         raise RuntimeError(f'{operation} unexpectedly accepted the wrong secret key')
                     expected = b'SessionToken' if console_login else b'ListAllMyBucketsResult'
@@ -136,13 +141,14 @@ def main():
         config = root / 'var/rustfs.env'
         original_config = config.read_bytes()
         for key in ('wizard_api_port', 'wizard_web_port', 'wizard_access_key', 'wizard_secret_key'):
-            env[key] = ''
+            env.pop(key)
+        env.pop('SYNOPKG_PKG_STATUS')
         try:
             for attempt in range(3):
                 run('start-stop-status', 'start')
-                wait_http(f'http://127.0.0.1:{api_port}/health/ready')
-                wait_http(f'http://127.0.0.1:{console_port}/rustfs/console/health')
-                wait_http(f'http://127.0.0.1:{console_port}/rustfs/console/')
+                wait_http(f'{protocol}://127.0.0.1:{api_port}/health/ready')
+                wait_http(f'{protocol}://127.0.0.1:{console_port}/rustfs/console/health')
+                wait_http(f'{protocol}://127.0.0.1:{console_port}/rustfs/console/')
                 verify_credentials()
                 verify_credentials(rejected=True)
                 verify_credentials(console_login=True)
@@ -153,7 +159,8 @@ def main():
                 if access_key in settings or secret_key in settings:
                     raise RuntimeError('DSM shortcut exposed credentials')
                 entry = json.loads((root / 'target/ui/config').read_text())['.url']['com.rustfs.console']
-                if f':{console_port}/rustfs/console/' not in entry['url']:
+                if not entry['url'].startswith(f'{protocol}://') or not entry['url'].endswith(
+                        f':{console_port}/rustfs/console/'):
                     raise RuntimeError('DSM entry did not point at the Web console port')
                 if access_key in entry['url'] or secret_key in entry['url']:
                     raise RuntimeError('DSM entry exposed credentials')
@@ -162,23 +169,32 @@ def main():
                 if run('start-stop-status', 'status', check=False).returncode != 3:
                     raise RuntimeError('DSM stopped status must be 3')
                 if attempt == 0:
-                    # Blank upgrade settings must preserve existing deployment values.
-                    run('preupgrade')
-                    run('postupgrade')
+                    env['SYNOPKG_PKG_STATUS'] = 'UPGRADE'
+                    for hook in ('preupgrade', 'preinst', 'postinst', 'postupgrade'):
+                        run(hook)
+                    env.pop('SYNOPKG_PKG_STATUS')
                     if config.read_bytes() != original_config:
-                        raise RuntimeError('Blank upgrade changed existing credentials or settings')
+                        raise RuntimeError('DSM upgrade changed existing credentials or settings')
                 elif attempt == 1:
-                    # Exercise changing both ports and the login credentials on upgrade.
+                    # Follow the README to change settings and enable TLS after installation.
                     api_port, console_port = choose_ports()
-                    access_key, secret_key = 'upgraded-access', "upgraded' secret-$key"
-                    env.update(wizard_api_port=str(api_port), wizard_web_port=str(console_port),
-                               wizard_access_key=access_key, wizard_secret_key=secret_key)
-                    run('preupgrade')
-                    run('postinst')  # DSM also runs install hooks during an upgrade.
-                    run('postupgrade')
-                    for key in ('wizard_api_port', 'wizard_web_port', 'wizard_access_key', 'wizard_secret_key'):
-                        env[key] = ''
-            print('PASS: custom ports and authenticated AK/SK work on install and upgrade; DSM shortcut follows the port.')
+                    access_key, secret_key = 'updated-access', "updated' secret-$key"
+                    cert_dir = root / 'var/certs'
+                    cert_dir.mkdir(mode=0o700)
+                    cert = cert_dir / 'rustfs_cert.pem'
+                    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                                    '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+                                    '-out', str(cert), '-keyout', str(cert_dir / 'rustfs_key.pem')],
+                                   check=True, capture_output=True)
+                    with config.open('a') as settings:
+                        settings.write(f'\nRUSTFS_ADDRESS=:{api_port}\nRUSTFS_CONSOLE_ADDRESS=:{console_port}\n'
+                                       f'RUSTFS_ACCESS_KEY={shlex.quote(access_key)}\n'
+                                       f'RUSTFS_SECRET_KEY={shlex.quote(secret_key)}\n'
+                                       f'RUSTFS_TLS_PATH={shlex.quote(str(cert_dir))}\n'
+                                       'RUSTFS_DSM_CONSOLE_HOST=127.0.0.1\n')
+                    tls_context = ssl.create_default_context(cafile=str(cert))
+                    protocol = 'https'
+            print('PASS: DSM upgrade preserved settings, and a restart used the new ports, credentials, and TLS.')
         except BaseException:
             run('start-stop-status', 'diagnose', check=False)
             raise

@@ -19,27 +19,24 @@ sync_console_link() (
     echo "RustFS console shortcut: missing UI directory: $ui_dir" >&2
     exit 1
   fi
-  # The DSM entry points straight at the Web console on this NAS instead of a
-  # DSM-hosted intermediate page, so clicking the icon never lands on
-  # <NAS>:5000/3rdparty/rustfs/index.html. The console port is per-installation,
-  # so the entry is regenerated here (install, upgrade and every start), never
-  # baked at build time. Prefer the default-route source address (the primary
-  # LAN IP users reach the NAS by); fall back to the NAS hostname when no ip
-  # command is available (e.g. macOS test hosts).
-  nas_address=''
-  if command -v ip >/dev/null 2>&1; then
-    nas_address="$(ip route get 8.8.8.8 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | sed -n '1p')"
+  # A DNS name covered by the TLS certificate can override the NAS address.
+  configured_host="${RUSTFS_DSM_CONSOLE_HOST:-}"
+  nas_address="$configured_host"
+  if [ -z "$nas_address" ] && command -v ip >/dev/null 2>&1; then
+    nas_address="$(ip -4 route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i+1); exit}}')"
+    if [ -z "$nas_address" ]; then
+      nas_address="$(ip -6 route get 2001:4860:4860::8888 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i+1); exit}}')"
+    fi
   fi
   if [ -z "$nas_address" ] && command -v hostname >/dev/null 2>&1; then
-    nas_address="$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)"
+    nas_address="$(hostname 2>/dev/null || true)"
   fi
-  # Only characters safe in a URL authority may reach the generated JSON.
-  nas_address="$(printf '%s' "$nas_address" | tr -d -c '0-9A-Za-z._:-')"
   case "$nas_address" in
-    ''|*[!0-9A-Za-z.:_-]*) echo 'RustFS console shortcut: cannot determine the NAS address.' >&2; exit 1 ;;
+    ''|*[!0-9A-Za-z.:_-]*) echo 'RustFS console shortcut: invalid or missing NAS hostname/IP address.' >&2; exit 1 ;;
   esac
   case "$nas_address" in
-    *:*) nas_address="[$nas_address]" ;;
+    *:*:*) nas_address="[$nas_address]" ;;
+    *:*) echo 'RustFS console shortcut: use a hostname or IP address without a port.' >&2; exit 1 ;;
   esac
   console_url="${console_protocol}://${nas_address}:${console_port}/rustfs/console/"
   temp_link=''
@@ -58,7 +55,12 @@ sync_console_link() (
   trap 'exit 143' TERM
   temp_link="$(mktemp "$ui_dir/.console-settings.XXXXXX")" || exit 1
   # The UI directory is served by DSM. Never copy/source rustfs.env there.
-  printf 'window.RUSTFS_CONSOLE_PORT = %s;\nwindow.RUSTFS_CONSOLE_PROTOCOL = "%s";\n' "$console_port" "$console_protocol" > "$temp_link" || exit 1
+  {
+    printf 'window.RUSTFS_CONSOLE_PORT = %s;\nwindow.RUSTFS_CONSOLE_PROTOCOL = "%s";\n' "$console_port" "$console_protocol"
+    if [ -n "$configured_host" ]; then
+      printf 'window.RUSTFS_CONSOLE_HOST = "%s";\n' "$nas_address"
+    fi
+  } > "$temp_link" || exit 1
   chmod 0644 "$temp_link" || exit 1
   mv -f -- "$temp_link" "$ui_dir/console-settings.js" || exit 1
   temp_link=''

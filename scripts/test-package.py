@@ -98,6 +98,8 @@ class PackageLifecycleTests(unittest.TestCase):
         first = config.read_text()
         self.assertRegex(first, r"RUSTFS_ACCESS_KEY='[0-9a-f]{20}'\n")
         self.assertRegex(first, r"RUSTFS_SECRET_KEY='[0-9a-f]{40}'\n")
+        self.assertEqual(self.config_values()[2:4], [':30900', ':30901'])
+        self.assertTrue((self.var / 'data').is_dir())
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.install().read_text(), first)
 
@@ -155,12 +157,14 @@ class PackageLifecycleTests(unittest.TestCase):
         self.assertIn('PORT = 29001;', settings.read_text())
         self.assertRegex(self.dsm_entry()['url'], r'^http://[^/]+:29001/rustfs/console/$')
         config.write_text(config.read_text() + "\nRUSTFS_CONSOLE_ADDRESS='[::]:39001'\n"
-                          "RUSTFS_TLS_PATH='/private/certs'\nRUSTFS_STARTUP_SECONDS=1\n")
+                          "RUSTFS_TLS_PATH='/private/certs'\nRUSTFS_STARTUP_SECONDS=1\n"
+                          "RUSTFS_DSM_CONSOLE_HOST='nas.example.test'\n")
         settings.write_text('stale settings')
         self.assertEqual(self.run_script('start-stop-status', 'start').returncode, 0)
         self.assertEqual(settings.read_text(), 'window.RUSTFS_CONSOLE_PORT = 39001;\n'
-                                              'window.RUSTFS_CONSOLE_PROTOCOL = "https";\n')
-        self.assertRegex(self.dsm_entry()['url'], r'^https://[^/]+:39001/rustfs/console/$')
+                                              'window.RUSTFS_CONSOLE_PROTOCOL = "https";\n'
+                                              'window.RUSTFS_CONSOLE_HOST = "nas.example.test";\n')
+        self.assertEqual(self.dsm_entry()['url'], 'https://nas.example.test:39001/rustfs/console/')
         self.assertEqual(list((self.target / 'ui').glob('.console-settings.*')), [])
         self.assertEqual(list((self.target / 'ui').glob('.config.*')), [])
 
@@ -172,7 +176,7 @@ class PackageLifecycleTests(unittest.TestCase):
         original_entry = entry_config.read_bytes()
         config.write_text(config.read_text() + "\nRUSTFS_CONSOLE_ADDRESS=':9001;alert(1)'\n")
         result = self.run_script('postupgrade')
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('invalid Web console port', result.stderr)
         self.assertEqual(settings.read_bytes(), original)
         self.assertEqual(entry_config.read_bytes(), original_entry)
@@ -234,7 +238,7 @@ class PackageLifecycleTests(unittest.TestCase):
             ('0', '80', '1023', '65536', '999999999999999999999999', 'abc', '09000', '9000;id')
         ] + [
             {'wizard_api_port': '19000', 'wizard_web_port': '19000'},
-            {'wizard_api_port': '9001'},
+            {'wizard_api_port': '30901'},
             {'wizard_access_key': 'new-access'},
             {'wizard_secret_key': 'only-secret'},
             {'wizard_access_key': 'ab', 'wizard_secret_key': 'private-secret'},
@@ -309,7 +313,7 @@ class PackageLifecycleTests(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertNotEqual(second.returncode, 0)
         self.assertIn('must be different', second.stderr)
-        self.assertEqual(self.config_values()[2:4], [':19000', ':9001'])
+        self.assertEqual(self.config_values()[2:4], [':19000', ':30901'])
 
     def test_deployment_rejects_non_regular_config_target(self):
         self.var.mkdir()
@@ -612,17 +616,20 @@ class PackageArchiveTests(unittest.TestCase):
                     binary.chmod(0o755)
                     result = subprocess.run(
                         ['bash', str(ROOT / 'scripts/build-spk.sh'), '--binary', str(binary),
-                         '--synology-arch', architecture, '--output-dir', str(root)],
+                         '--synology-arch', architecture, '--build-date', '20261207', '--output-dir', str(root)],
                         text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    spk = root / f'rustfs-1.0.7-0004-synology-{architecture}.spk'
+                    spk = root / f'rustfs-1.0.7-20261207-synology-{architecture}.spk'
                     with tarfile.open(spk) as archive:
                         info = archive.extractfile('INFO').read().decode()
-                        self.assertIn('version="1.0.7-0004"', info)
+                        self.assertIn('version="1.0.7-20261207"', info)
+                        self.assertIn('maintainer="rustfs"', info)
+                        self.assertIn('maintainer_url="https://github.com/FunkyPantsSa/rustfs-synology"', info)
+                        self.assertIn('helpurl="https://github.com/rustfs/rustfs"', info)
                         self.assertIn(f'arch="{architecture}"', info)
                         self.assertIn('dsmuidir="ui"', info)
                         self.assertIn('dsmappname="com.rustfs.console"', info)
-                        self.assertIn('silent_upgrade="no"', info)
+                        self.assertIn('silent_upgrade="yes"', info)
                         with tarfile.open(fileobj=io.BytesIO(archive.extractfile('package.tgz').read()),
                                           mode='r:gz') as payload:
                             ui_config = json.load(payload.extractfile('ui/config'))
@@ -646,15 +653,23 @@ class PackageArchiveTests(unittest.TestCase):
                             self.assertEqual(png[:8], b'\x89PNG\r\n\x1a\n')
                             self.assertEqual(int.from_bytes(png[16:20], 'big'), size)
                             self.assertEqual(int.from_bytes(png[20:24], 'big'), size)
-                        for name in ('install_uifile', 'upgrade_uifile'):
-                            steps = json.load(archive.extractfile(f'WIZARD_UIFILES/{name}'))
-                            fields = {field['key']: field for step in steps for item in step['items']
-                                      for field in item.get('subitems', [])}
-                            self.assertEqual(set(fields), {'wizard_api_port', 'wizard_web_port',
-                                                           'wizard_access_key', 'wizard_secret_key'})
-                            self.assertEqual(fields['wizard_secret_key']['defaultValue'], '')
-                            if name == 'upgrade_uifile':
-                                self.assertTrue(all(field['defaultValue'] == '' for field in fields.values()))
+                        wizard_name = 'WIZARD_UIFILES/install_uifile.sh'
+                        self.assertFalse(any(name.startswith('WIZARD_UIFILES/upgrade_uifile')
+                                             for name in archive.getnames()))
+                        self.assertEqual(archive.getmember(wizard_name).mode & 0o777, 0o755)
+                        wizard = root / 'install_uifile.sh'
+                        wizard.write_bytes(archive.extractfile(wizard_name).read())
+                        wizard_log = root / 'wizard.json'
+                        for volume, data_dir in [('/volume2', '/volume2/@appdata/rustfs/data'),
+                                                 ('', '/var/packages/rustfs/var/data')]:
+                            subprocess.run(['sh', str(wizard)], check=True, env=dict(
+                                os.environ, SYNOPKG_PKGDEST_VOL=volume, SYNOPKG_TEMP_LOGFILE=str(wizard_log)))
+                            items = json.loads(wizard_log.read_text())[0]['items']
+                            self.assertIn(data_dir, items[0]['desc'])
+                            fields = {field['key']: field['defaultValue']
+                                      for item in items for field in item['subitems']}
+                            self.assertEqual(fields, {'wizard_api_port': '30900', 'wizard_web_port': '30901',
+                                                      'wizard_access_key': '', 'wizard_secret_key': ''})
                         scripts = root / architecture / 'scripts'
                         scripts.mkdir(parents=True)
                         for name in ('deploy-config', 'package-lock', 'sync-console-link', 'preinst', 'postinst', 'preupgrade',
@@ -668,12 +683,24 @@ class PackageArchiveTests(unittest.TestCase):
                     env.update(SYNOPKG_PKGVAR=str(root / architecture / 'var'),
                                SYNOPKG_PKGDEST=str(root / architecture / 'target'),
                                wizard_api_port='19000', wizard_web_port='19001',
-                               wizard_access_key='archive-access', wizard_secret_key="archive' secret")
-                    for hook in ('preinst', 'postinst', 'preupgrade', 'postinst', 'postupgrade'):
+                               wizard_access_key='archive-access', wizard_secret_key="archive' secret",
+                               SYNOPKG_PKG_STATUS='INSTALL')
+                    for hook in ('preinst', 'postinst'):
                         result = subprocess.run(['sh', str(scripts / hook)], env=env,
                                                 text=True, capture_output=True)
                         self.assertEqual(result.returncode, 0, (hook, result.stderr))
                     config = root / architecture / 'var/rustfs.env'
+                    data = root / architecture / 'var/data/object'
+                    data.write_bytes(b'existing S3 data')
+                    original = config.read_bytes()
+                    env.update(SYNOPKG_PKG_STATUS='UPGRADE', wizard_api_port='30900', wizard_web_port='30901',
+                               wizard_access_key='new-access', wizard_secret_key='new-secret')
+                    for hook in ('preupgrade', 'preinst', 'postinst', 'postupgrade'):
+                        result = subprocess.run(['sh', str(scripts / hook)], env=env,
+                                                text=True, capture_output=True)
+                        self.assertEqual(result.returncode, 0, (hook, result.stderr))
+                    self.assertEqual(config.read_bytes(), original)
+                    self.assertEqual(data.read_bytes(), b'existing S3 data')
                     self.assertIn("RUSTFS_ADDRESS=':19000'", config.read_text())
                     self.assertEqual(config.read_text().count('RUSTFS_ACCESS_KEY='), 1)
                     self.assertEqual(config.stat().st_mode & 0o777, 0o600)

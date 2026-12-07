@@ -96,7 +96,7 @@ class ELFValidationTests(unittest.TestCase):
         output = output or self.root / 'out'
         result = subprocess.run(
             ['bash', str(ROOT / 'scripts/build-spk.sh'), '--binary', str(binary or self.binary),
-             '--synology-arch', 'x86_64', '--output-dir', str(output)],
+             '--synology-arch', 'x86_64', '--build-date', '20261207', '--output-dir', str(output)],
             text=True, capture_output=True,
             env=dict(env or os.environ, TMPDIR=str(self.root)), timeout=30)
         self.assertEqual(list(self.root.glob('rustfs-spk.*')), [], result.stderr)
@@ -259,7 +259,7 @@ class ELFValidationTests(unittest.TestCase):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         output = self.root / 'out'
-        package = output / 'rustfs-1.0.7-0004-synology-x86_64.spk'
+        package = output / 'rustfs-1.0.7-20261207-synology-x86_64.spk'
         original = package.read_bytes()
         with tarfile.open(package) as archive:
             with tarfile.open(fileobj=io.BytesIO(archive.extractfile('package.tgz').read()), mode='r:gz') as payload:
@@ -324,7 +324,7 @@ class ELFValidationTests(unittest.TestCase):
 
     def test_concurrent_destination_creation_is_never_overwritten(self):
         self.write_binary(minimal_elf())
-        package = self.root / 'out/rustfs-1.0.7-0004-synology-x86_64.spk'
+        package = self.root / 'out/rustfs-1.0.7-20261207-synology-x86_64.spk'
         env = self.stub('tar',
                         'import os, sys\n'
                         'from pathlib import Path\n'
@@ -342,7 +342,7 @@ class ELFValidationTests(unittest.TestCase):
         self.write_binary(minimal_elf())
         output = self.root / 'out'
         output.mkdir()
-        package = output / 'rustfs-1.0.7-0004-synology-x86_64.spk'
+        package = output / 'rustfs-1.0.7-20261207-synology-x86_64.spk'
         target = self.root / 'must-not-be-created'
         package.symlink_to(target)
         result = self.build()

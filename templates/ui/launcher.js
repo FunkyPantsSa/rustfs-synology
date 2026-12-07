@@ -14,7 +14,7 @@
       message.textContent = '控制台端口配置无效，请重启 RustFS 套件后重试。';
       return;
     }
-    var hostname = window.location.hostname;
+    var hostname = window.RUSTFS_CONSOLE_HOST || window.location.hostname;
     if (hostname.indexOf(':') !== -1 && hostname.charAt(0) !== '[') {
       hostname = '[' + hostname + ']';
     }

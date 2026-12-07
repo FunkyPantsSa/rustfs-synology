@@ -1,3 +1,21 @@
+#!/bin/sh
+set -eu
+
+data_dir=/var/packages/rustfs/var/data
+volume="${SYNOPKG_PKGDEST_VOL:-}"
+case "$volume" in
+  /volume*)
+    case "${volume#/volume}" in
+      ''|*[!0-9]*) ;;
+      *) data_dir="$volume/@appdata/rustfs/data" ;;
+    esac
+    ;;
+esac
+if [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
+  exec > "$SYNOPKG_TEMP_LOGFILE"
+fi
+
+sed "s|@DATA_DIR@|$data_dir|g" <<'WIZARD'
 [
   {
     "step_title": "RustFS 端口与登录凭据",
@@ -5,12 +23,12 @@
     "items": [
       {
         "type": "textfield",
-        "desc": "设置 S3 API 和 Web 控制台端口（1024–65535，两个端口必须不同，且未被其他服务占用）。",
+        "desc": "默认数据目录：@DATA_DIR@。请选择两个不同且未被占用的端口（1024–65535）。",
         "subitems": [
           {
             "key": "wizard_api_port",
             "desc": "S3 API 端口",
-            "defaultValue": "9000",
+            "defaultValue": "30900",
             "validator": {
               "allowBlank": false,
               "fn": "{var v = String(arguments[0]); return /^[1-9][0-9]{3,4}$/.test(v) && Number(v) >= 1024 && Number(v) <= 65535 ? true : '请输入 1024–65535 的十进制端口';}"
@@ -19,7 +37,7 @@
           {
             "key": "wizard_web_port",
             "desc": "Web 控制台端口",
-            "defaultValue": "9001",
+            "defaultValue": "30901",
             "validator": {
               "allowBlank": false,
               "fn": "{var v = String(arguments[0]); return /^[1-9][0-9]{3,4}$/.test(v) && Number(v) >= 1024 && Number(v) <= 65535 ? true : '请输入 1024–65535 的十进制端口';}"
@@ -59,3 +77,4 @@
     ]
   }
 ]
+WIZARD

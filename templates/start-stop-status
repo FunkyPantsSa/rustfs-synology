@@ -119,10 +119,6 @@ start() {
     return 1
   fi
   load_config || return 1
-  # Reflect manual port/TLS edits in the DSM shortcut before launching.
-  if ! sync_console_link >> "$LOG_FILE" 2>&1; then
-    log_message 'RustFS console shortcut could not be updated; inspect the service log.'
-  fi
   if [ "$RUSTFS_VOLUMES" = "$PKGVAR/data" ] && ! mkdir -p "$PKGVAR/data"; then
     log_message "RustFS cannot create its data directory: $PKGVAR/data"
     return 1
@@ -163,6 +159,10 @@ start() {
     fi
     i=$((i + 1))
   done
+  # Publish the new port and protocol once the daemon survives startup.
+  if ! sync_console_link >> "$LOG_FILE" 2>&1; then
+    log_message 'RustFS console shortcut could not be updated; inspect the service log.'
+  fi
   log_message "RustFS started (PID $started_pid)."
 }
 

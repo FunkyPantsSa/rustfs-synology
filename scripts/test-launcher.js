@@ -148,6 +148,16 @@ for (const dsmProtocol of ['http:', 'https:']) {
   });
 }
 
+test('TLS hostname override takes precedence over the DSM IP address', () => {
+  const app = openLauncher({ hostname: '192.0.2.42' });
+  app.loadSettings({
+    RUSTFS_CONSOLE_PORT: 30901,
+    RUSTFS_CONSOLE_PROTOCOL: 'https',
+    RUSTFS_CONSOLE_HOST: 'rustfs.example.test',
+  });
+  assertDestination(app, 'https://rustfs.example.test:30901/rustfs/console/');
+});
+
 for (const [label, port] of [
   ['zero', 0],
   ['out-of-range 65536', 65536],

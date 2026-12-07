@@ -44,8 +44,8 @@ if [ ! -f "$CONFIG_FILE" ]; then
     printf '# RustFS configuration. Keep this file private.\n'
     shell_assignment RUSTFS_ACCESS_KEY "$access_key"
     shell_assignment RUSTFS_SECRET_KEY "$secret_key"
-    shell_assignment RUSTFS_ADDRESS ":${wizard_api_port:-9000}"
-    shell_assignment RUSTFS_CONSOLE_ADDRESS ":${wizard_web_port:-9001}"
+    shell_assignment RUSTFS_ADDRESS "${current_api_address%:*}:$api_port"
+    shell_assignment RUSTFS_CONSOLE_ADDRESS "${current_web_address%:*}:$web_port"
     cat <<'CONFIG'
 RUSTFS_CONSOLE_ENABLE=true
 # Leave empty to use this package's persistent var/data directory.
@@ -111,8 +111,15 @@ if [ -n "$temp_config" ]; then
 fi
 chmod 600 "$CONFIG_FILE"
 (
-  unset RUSTFS_CONSOLE_ADDRESS RUSTFS_TLS_PATH
+  unset RUSTFS_CONSOLE_ADDRESS RUSTFS_TLS_PATH RUSTFS_DSM_CONSOLE_HOST RUSTFS_VOLUMES
   . "$CONFIG_FILE"
-  sync_console_link
+  if ! sync_console_link; then
+    echo 'RustFS could not update the DSM console shortcut; it will retry on start.' >&2
+  fi
+  if [ -n "${RUSTFS_VOLUMES:-}" ]; then
+    printf 'RustFS data location (RUSTFS_VOLUMES): %s\n' "$RUSTFS_VOLUMES"
+  else
+    printf 'RustFS data directory: %s\n' "$(CDPATH= cd -P -- "$PKGVAR/data" && pwd -P)"
+  fi
 )
-printf 'RustFS installed. Credentials and ports are stored in %s (mode 0600).\n' "$CONFIG_FILE"
+printf 'RustFS credentials and ports are stored in %s (mode 0600).\n' "$CONFIG_FILE"
