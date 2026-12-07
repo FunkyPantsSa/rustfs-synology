@@ -103,6 +103,62 @@ class PackageLifecycleTests(unittest.TestCase):
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.install().read_text(), first)
 
+    def test_wizard_selects_an_existing_custom_data_directory(self):
+        data = self.root / "user's-data"
+        data.mkdir()
+        self.env.update(wizard_data_dir=str(data), SYNOPKG_PKG_STATUS='INSTALL')
+        self.assertEqual(self.run_script('preinst').returncode, 0)
+        self.install()
+        self.assertEqual(self.config_values()[4], str(data.resolve()))
+
+    def test_migration_resumes_without_activating_incomplete_data(self):
+        source = self.root / 'old data'
+        target = self.root / 'new-data'
+        target.mkdir()
+        (source / '.rustfs.sys').mkdir(parents=True)
+        (source / '.rustfs.sys/format.json').write_text('{"format":"xl-single"}')
+        (source / 'bucket').mkdir()
+        (source / 'bucket/object').write_bytes(b'old object')
+        original = self.install().read_bytes()
+        marker = target / '.rustfs-spk-migration'
+        marker.write_text(str(source.resolve()) + '\n')
+        (target / 'bucket').mkdir()
+        wrong = target / 'bucket/object'
+        wrong.write_bytes(b'bad object')
+        self.env.update(wizard_data_dir=str(target), wizard_migrate_from=str(source), SYNOPKG_PKG_STATUS='INSTALL')
+        failed = self.run_script('postinst')
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('could not be verified', failed.stderr)
+        self.assertEqual((self.var / 'rustfs.env').read_bytes(), original)
+        self.assertEqual(wrong.read_bytes(), b'bad object')
+        wrong.unlink()
+        self.install()
+        self.assertEqual(wrong.read_bytes(), b'old object')
+        self.assertEqual((target / '.rustfs.sys/format.json').read_bytes(),
+                         (source / '.rustfs.sys/format.json').read_bytes())
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.config_values()[4], str(target.resolve()))
+        self.assertEqual((source / 'bucket/object').read_bytes(), b'old object')
+        migrated = (self.var / 'rustfs.env').read_bytes()
+        self.assertEqual(self.install().read_bytes(), migrated)
+
+    def test_migration_rejects_overlapping_and_unrelated_destinations(self):
+        source = self.root / 'old-data'
+        (source / '.rustfs.sys').mkdir(parents=True)
+        (source / '.rustfs.sys/format.json').write_text('{"format":"xl-single"}')
+        target = self.root / 'unrelated'
+        target.mkdir()
+        (target / 'keep').write_bytes(b'unrelated file')
+        config = self.var / 'rustfs.env'
+        for destination, error in [(source, 'separate source'), (target, 'not empty')]:
+            with self.subTest(destination=destination):
+                self.env.update(wizard_data_dir=str(destination), wizard_migrate_from=str(source))
+                result = self.run_script('postinst')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertFalse(config.exists())
+        self.assertEqual((target / 'keep').read_bytes(), b'unrelated file')
+
     def config_values(self):
         result = subprocess.run(
             ['sh', '-c', '. "$1"; printf "%s\\n" "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY" '
@@ -619,10 +675,10 @@ class PackageArchiveTests(unittest.TestCase):
                          '--synology-arch', architecture, '--build-date', '20261207', '--output-dir', str(root)],
                         text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    spk = root / f'rustfs-1.0.7-20261207-synology-{architecture}.spk'
+                    spk = root / f'rustfs-1.0.7-20261207-r01-synology-{architecture}.spk'
                     with tarfile.open(spk) as archive:
                         info = archive.extractfile('INFO').read().decode()
-                        self.assertIn('version="1.0.7-20261207"', info)
+                        self.assertIn('version="1.0.7-2026120701"', info)
                         self.assertIn('maintainer="rustfs"', info)
                         self.assertIn('maintainer_url="https://github.com/FunkyPantsSa/rustfs-synology"', info)
                         self.assertIn('helpurl="https://github.com/rustfs/rustfs"', info)
@@ -664,18 +720,20 @@ class PackageArchiveTests(unittest.TestCase):
                                                  ('', '/var/packages/rustfs/var/data')]:
                             subprocess.run(['sh', str(wizard)], check=True, env=dict(
                                 os.environ, SYNOPKG_PKGDEST_VOL=volume, SYNOPKG_TEMP_LOGFILE=str(wizard_log)))
-                            items = json.loads(wizard_log.read_text())[0]['items']
+                            steps = json.loads(wizard_log.read_text())
+                            items = [item for step in steps for item in step['items']]
                             self.assertIn(data_dir, items[0]['desc'])
                             fields = {field['key']: field['defaultValue']
                                       for item in items for field in item['subitems']}
                             self.assertEqual(fields, {'wizard_api_port': '30900', 'wizard_web_port': '30901',
-                                                      'wizard_access_key': '', 'wizard_secret_key': ''})
+                                                      'wizard_access_key': '', 'wizard_secret_key': '',
+                                                      'wizard_data_dir': '', 'wizard_migrate_from': ''})
                         scripts = root / architecture / 'scripts'
                         scripts.mkdir(parents=True)
-                        for name in ('deploy-config', 'package-lock', 'sync-console-link', 'preinst', 'postinst', 'preupgrade',
+                        for name in ('deploy-config', 'package-lock', 'sync-console-link', 'migrate-data', 'preinst', 'postinst', 'preupgrade',
                                      'postupgrade', 'start-stop-status', 'postuninst'):
                             member = archive.getmember(f'scripts/{name}')
-                            expected_mode = 0o644 if name in ('deploy-config', 'package-lock', 'sync-console-link') else 0o755
+                            expected_mode = 0o644 if name in ('deploy-config', 'package-lock', 'sync-console-link', 'migrate-data') else 0o755
                             self.assertEqual(member.mode & 0o777, expected_mode)
                             (scripts / name).write_bytes(archive.extractfile(member).read())
                     env = {key: value for key, value in os.environ.items()
@@ -694,7 +752,8 @@ class PackageArchiveTests(unittest.TestCase):
                     data.write_bytes(b'existing S3 data')
                     original = config.read_bytes()
                     env.update(SYNOPKG_PKG_STATUS='UPGRADE', wizard_api_port='30900', wizard_web_port='30901',
-                               wizard_access_key='new-access', wizard_secret_key='new-secret')
+                               wizard_access_key='new-access', wizard_secret_key='new-secret',
+                               wizard_data_dir='/missing/new-data', wizard_migrate_from='/missing/old-data')
                     for hook in ('preupgrade', 'preinst', 'postinst', 'postupgrade'):
                         result = subprocess.run(['sh', str(scripts / hook)], env=env,
                                                 text=True, capture_output=True)

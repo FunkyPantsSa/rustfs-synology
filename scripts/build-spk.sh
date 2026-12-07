@@ -6,7 +6,7 @@ usage() {
 Build a Synology SPK containing a prebuilt RustFS binary.
 
 Usage:
-  scripts/build-spk.sh --binary PATH --synology-arch x86_64|armv8 [--version X.Y.Z] [--build-date YYYYMMDD] [--output-dir DIR]
+  scripts/build-spk.sh --binary PATH --synology-arch x86_64|armv8 [--version X.Y.Z] [--build-date YYYYMMDD] [--build-sequence NN] [--output-dir DIR]
 USAGE
 }
 
@@ -14,6 +14,7 @@ BINARY=""
 SYN_ARCH=""
 VERSION="1.0.7"
 BUILD_DATE="$(TZ=Asia/Shanghai date +%Y%m%d)"
+BUILD_SEQUENCE="01"
 OUTPUT_DIR="dist"
 
 while (($#)); do
@@ -36,6 +37,11 @@ while (($#)); do
     --build-date)
       (($# >= 2)) || { usage >&2; exit 2; }
       BUILD_DATE="$2"
+      shift 2
+      ;;
+    --build-sequence)
+      (($# >= 2)) || { usage >&2; exit 2; }
+      BUILD_SEQUENCE="$2"
       shift 2
       ;;
     --output-dir)
@@ -75,9 +81,15 @@ if ! [[ "$BUILD_DATE" =~ ^[0-9]{8}$ ]] ||
   printf 'Build date must be a valid date in YYYYMMDD format; got: %s\n' "$BUILD_DATE" >&2
   exit 2
 fi
+PACKAGE_BUILD="${BUILD_DATE}${BUILD_SEQUENCE}"
+if ! [[ "$BUILD_SEQUENCE" =~ ^[0-9]{2}$ && "$BUILD_SEQUENCE" != 00 ]] ||
+   ((10#$PACKAGE_BUILD > 2147483647)); then
+  printf 'Use a build sequence from 01 to 99 and a DSM build number within the 32-bit signed range.\n' >&2
+  exit 2
+fi
 python3 "$SCRIPT_DIR/validate-elf.py" --binary="$BINARY" --synology-arch="$SYN_ARCH"
 OUTPUT_DIR="$(mkdir -p -- "$OUTPUT_DIR" && cd -- "$OUTPUT_DIR" && pwd -P)"
-SPK_NAME="rustfs-${VERSION}-${BUILD_DATE}-synology-${SYN_ARCH}.spk"
+SPK_NAME="rustfs-${VERSION}-${BUILD_DATE}-r${BUILD_SEQUENCE}-synology-${SYN_ARCH}.spk"
 OUTPUT_FILE="$OUTPUT_DIR/$SPK_NAME"
 [[ ! -e "$OUTPUT_FILE" && ! -L "$OUTPUT_FILE" ]] || { printf 'Refusing to overwrite existing package: %s\n' "$OUTPUT_FILE" >&2; exit 1; }
 
@@ -126,7 +138,7 @@ for hook in start-stop-status preinst postinst preupgrade postupgrade postuninst
   cp "$PROJECT_DIR/templates/$hook" "$STAGE/scripts/$hook"
   chmod 0755 "$STAGE/scripts/$hook"
 done
-for helper in deploy-config package-lock sync-console-link; do
+for helper in deploy-config package-lock sync-console-link migrate-data; do
   cp "$PROJECT_DIR/templates/$helper" "$STAGE/scripts/$helper"
   chmod 0644 "$STAGE/scripts/$helper"
 done
@@ -144,7 +156,7 @@ done
 
 cat > "$STAGE/INFO" <<INFO
 package="rustfs"
-version="${VERSION}-${BUILD_DATE}"
+version="${VERSION}-${PACKAGE_BUILD}"
 displayname="RustFS"
 arch="${SYN_ARCH}"
 description="S3-compatible object storage server. RustFS ${BUILD_DATE}. Upstream: rustfs/rustfs (https://github.com/rustfs/rustfs). Synology package: https://github.com/FunkyPantsSa/rustfs-synology. Default data: /var/packages/rustfs/var/data."

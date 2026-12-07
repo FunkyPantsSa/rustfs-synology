@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | 🖥️ | 原生 DSM 7 套件 | 按架构独立打包，通过套件中心安装，无需 Docker |
 | 🚀 | 单文件静态二进制 | RustFS 官方 musl 构建，启动快、内存占用低 |
-| ⚙️ | 首装配置 | 预填 S3 API `30900`、Web 控制台 `30901`，升级沿用现有端口、AK/SK 和数据目录 |
+| ⚙️ | 首装配置 | 可指定数据目录、迁移旧版单盘数据，预填 S3 API `30900`、Web 控制台 `30901` |
 | 🔗 | 入口直达控制台 | 点击 DSM 图标直接打开 `http://NAS:Web端口/rustfs/console/`，不经过中间页 |
 | 🔐 | 凭据安全 | AK/SK 自动随机生成，私有配置 `0600` 存放，公开 UI 零凭据泄露 |
 | 🧪 | 全链路质量保障 | 安装/升级/启停/并发/ELF 校验/真实 SigV4 认证，CI 全自动验证 |
@@ -31,7 +31,7 @@
 1. 获取 SPK ──► 2. 套件中心安装 ──► 3. 点击图标进入控制台
 ```
 
-1. **获取 SPK**：从 [Releases](https://github.com/FunkyPantsSa/rustfs-synology/releases) 下载对应架构的 `rustfs-<上游版本>-<YYYYMMDD>-synology-<架构>.spk`（或见 [从源码构建](#-从源码构建)）。
+1. **获取 SPK**：从 [Releases](https://github.com/FunkyPantsSa/rustfs-synology/releases) 下载对应架构的 `rustfs-<上游版本>-<YYYYMMDD>-rNN-synology-<架构>.spk`（或见 [从源码构建](#-从源码构建)）。较早的发布没有 `rNN` 后缀。
 2. **安装**：DSM「套件中心」→ 手动安装，在向导中查看数据目录并确认端口。AK/SK 成对留空时自动生成，见 [凭据管理](#-凭据管理)。
 3. **打开**：**DSM 主菜单 → RustFS**，浏览器直接进入 Web 控制台，登录即用。
 
@@ -45,8 +45,8 @@
 
 | 架构 | 产物 | 说明 |
 | --- | --- | --- |
-| x86_64 | `rustfs-<上游版本>-<YYYYMMDD>-synology-x86_64.spk` | Synology x86-64 平台系列 |
-| armv8 | `rustfs-<上游版本>-<YYYYMMDD>-synology-armv8.spk` | ARMv8 平台系列（rtd1296 / armada37xx / rtd1619 / rtd1619b 等） |
+| x86_64 | `rustfs-<上游版本>-<YYYYMMDD>-rNN-synology-x86_64.spk` | Synology x86-64 平台系列 |
+| armv8 | `rustfs-<上游版本>-<YYYYMMDD>-rNN-synology-armv8.spk` | ARMv8 平台系列（rtd1296 / armada37xx / rtd1619 / rtd1619b 等） |
 
 > 不含 32 位 ARM 设备；官方平台映射见 [Synology Developer Guide](https://help.synology.com/developer-guide/appendix/platarchs.html)。
 
@@ -56,6 +56,8 @@
 
 | 设置项 | 默认值 | 规则 |
 | --- | --- | --- |
+| 数据保存目录 | 套件持久目录 | 可填写 NAS 上已创建的空目录，如 `/volume2/RustFS/data`。给 `rustfs` 套件用户读写权限。目标路径不能含空白字符和花括号 |
+| 旧数据目录 | 留空 | 填写后迁移已停止的旧版单盘 RustFS 数据，详见 [重装时迁移数据](#重装时迁移数据) |
 | S3 API 端口 | `30900` | `1024–65535`，两端口必须不同，未被其他服务占用 |
 | Web 控制台端口 | `30901` | 同上 |
 | Access Key (AK) | 留空 | 与 SK 成对填写或同时留空；至少 3 位 |
@@ -63,7 +65,7 @@
 
 向导会显示默认数据目录。DSM 已提供所选卷时，显示完整路径（例如 `/volume1/@appdata/rustfs/data`）。其他情况下显示同一目录的固定入口 `/var/packages/rustfs/var/data`。
 
-套件中心将开发者显示为 `rustfs`，开发者链接指向 [本套件仓库](https://github.com/FunkyPantsSa/rustfs-synology)。套件说明显示 `RustFS YYYYMMDD`、上游 `rustfs/rustfs` 及两个项目的仓库地址。DSM 的安装版本字段使用可比较的数字格式 `上游版本-YYYYMMDD`。安装位置栏由 DSM 显示存储空间，数据目录见套件说明和安装向导。 [DSM INFO 版本规范](https://help.synology.com/developer-guide/synology_package/INFO_necessary_fields.html)
+套件中心将开发者显示为 `rustfs`，开发者链接指向 [本套件仓库](https://github.com/FunkyPantsSa/rustfs-synology)。套件说明显示 `RustFS YYYYMMDD`、上游 `rustfs/rustfs` 及两个项目的仓库地址。DSM 的安装版本使用 `上游版本-YYYYMMDDNN`，末尾两位区分当天的多次构建。例如 `1.0.7-2026120701` 可以覆盖升级 `1.0.7-20261207`。安装位置栏显示 DSM 为套件分配的存储空间，RustFS 的对象保存目录以安装向导或 `rustfs.env` 为准。 [DSM INFO 版本规范](https://help.synology.com/developer-guide/synology_package/INFO_necessary_fields.html)
 
 ---
 
@@ -159,7 +161,7 @@ chmod +x ./rustfs
   --output-dir dist
 ```
 
-ARMv8 平台使用 `--synology-arch armv8`。默认按北京时间生成打包日期，复现指定版本时可传入 `--build-date YYYYMMDD`。
+ARMv8 平台使用 `--synology-arch armv8`。默认按北京时间生成打包日期，构建序号默认为 `01`。复现指定版本时可传入 `--build-date YYYYMMDD --build-sequence NN`。
 
 **质量保证**：构建前与复制后均校验完整 ELF64 头、program headers、文件边界、CPU 与可执行入口，拒绝截断文件、普通共享库、macOS 可执行文件、脚本与架构错配；支持 `ET_EXEC`、带解释器 PIE 与 `DF_1_PIE` 静态 PIE（不验证指令集/动态依赖/内核兼容性）。归档完整生成后以**同文件系统硬链接原子发布**，不覆盖既有文件，失败不留半成品。
 
@@ -168,7 +170,7 @@ ARMv8 平台使用 `--synology-arch armv8`。默认按北京时间生成打包�
 [GitHub Actions](https://github.com/FunkyPantsSa/rustfs-synology/actions) 自动完成构建 → 校验 → 真实 smoke 测试 → 发布：
 
 - `dev` 分支推送：构建双架构 SPK 并上传 artifact（保留 14 天）；
-- **`vX.Y.Z-YYYYMMDD` tag 推送**：以 `X.Y.Z` 下载上游二进制，以 `YYYYMMDD` 生成 DSM 版本和文件名。双架构验证通过后发布 GitHub 预发行版，附带 SPK 与 SHA256SUMS；
+- **`vX.Y.Z-YYYYMMDD-rNN` tag 推送**：以 `X.Y.Z` 下载上游二进制，以日期和序号生成 DSM 版本和文件名。双架构验证通过后发布 GitHub 预发行版，附带 SPK 与 SHA256SUMS；
 - 支持 `workflow_dispatch` 手动指定上游版本。
 
 ---
@@ -178,6 +180,16 @@ ARMv8 平台使用 `--synology-arch armv8`。默认按北京时间生成打包�
 将新 SPK 直接安装到已有的 RustFS 套件。升级沿用已保存的端口、AK/SK、数据目录和 TLS 配置。修改这些设置时，编辑 `rustfs.env` 中最后生效的赋值并重启套件。
 
 旧版 AK 和 SK 都为空时，升级会补齐一组随机初始凭据。已有其中一项时，启动会提示补齐另一项。
+
+### 重装时迁移数据
+
+原地升级直接读取原目录。迁移适用于在新安装或重装时，把已停止的旧版单盘 RustFS 数据复制到另一个目录。
+
+1. 停止旧 RustFS 服务。确认源目录是旧配置 `RUSTFS_VOLUMES` 指向的单盘目录，并包含 `.rustfs.sys/format.json`。旧配置留空时，默认源目录为 `/var/packages/rustfs/var/data`。如果重装会替换旧目录，先将完整数据备份到一个独立目录，再用备份作为源。
+2. 准备一个空间充足的空目标目录，给 `rustfs` 套件用户源目录读取权限和目标目录读写权限。源目录和目标目录须分开，且不能互相包含。
+3. 在首装向导填写「数据保存目录」和「旧数据目录」。套件会复制对象文件和系统元数据、校验目标内容，再启用目标目录。源数据会保留。传输中断时可继续用同一对目录重试。
+
+迁移的是数据目录。重装的端口和根 AK/SK 按向导或保留的套件配置生效。依赖外部 KMS 或其他外部配置的对象，重装时需要保留相应设置。多盘、分布式及跨产品迁移需要按其对应流程处理。
 
 ---
 
@@ -212,7 +224,8 @@ python3 scripts/smoke-test.py dist/*-synology-x86_64.spk
 
 ### 覆盖范围
 
-- 首装向导的数据目录、端口默认值和凭据验证，以及 DSM 升级中的配置与数据保留
+- 首装向导的目录选择、端口默认值和凭据验证，以及 DSM 升级中的配置与数据保留
+- 旧数据迁移的文件校验、失败恢复、源目录保留以及非空目标保护
 - 首次凭据生成、旧版双空配置迁移、既有凭据保留
 - 子进程收到自定义端口与 AK/SK、延迟崩溃、启动前失败日志、无关 PID/参数保护
 - 并发启停/部署、锁恢复、PID 登记期间可捕获信号、非普通配置目标拒绝、带空格符号链接路径
@@ -225,7 +238,7 @@ python3 scripts/smoke-test.py dist/*-synology-x86_64.spk
 
 ### CI 真实环境验证
 
-GitHub Actions 在原生 x86_64 / ARM64 Linux runner 上构建并解包 SPK，验证启动、S3 和控制台健康、**真实 SigV4 ListBuckets 认证**、**Web 控制台 STS 登录**（含错误 SK 拒绝）、DSM 升级沿用配置，以及手动修改配置后入口同步。全部通过后才发布产物。
+GitHub Actions 在原生 x86_64 / ARM64 Linux runner 上构建并解包 SPK，验证启动、S3 和控制台健康、**真实 SigV4 认证**、**Web 控制台 STS 登录**（含错误 SK 拒绝），并读取同一个 S3 对象来验证原地升级和重装迁移。全部通过后才发布产物。
 
 ---
 

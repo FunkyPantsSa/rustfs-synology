@@ -119,6 +119,10 @@ start() {
     return 1
   fi
   load_config || return 1
+  if [ -e "$RUSTFS_VOLUMES/.rustfs-spk-migration" ] || [ -L "$RUSTFS_VOLUMES/.rustfs-spk-migration" ]; then
+    log_message 'RustFS cannot start with an incomplete data migration. Retry installation with the original source and destination.'
+    return 1
+  fi
   if [ "$RUSTFS_VOLUMES" = "$PKGVAR/data" ] && ! mkdir -p "$PKGVAR/data"; then
     log_message "RustFS cannot create its data directory: $PKGVAR/data"
     return 1

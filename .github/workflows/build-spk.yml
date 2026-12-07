@@ -22,6 +22,7 @@ jobs:
     outputs:
       rustfs: ${{ steps.version.outputs.rustfs }}
       date: ${{ steps.version.outputs.date }}
+      sequence: ${{ steps.version.outputs.sequence }}
     steps:
       - name: Read version from tag or workflow inputs
         id: version
@@ -32,19 +33,21 @@ jobs:
           set -euo pipefail
           version="${REQUESTED_VERSION#v}"
           build_date="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          build_sequence=01
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            if [[ ! "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-([0-9]{8})$ ]]; then
-              echo 'Expected a release tag in vX.Y.Z-YYYYMMDD format.' >&2
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-([0-9]{8})-r([0-9]{2})$ ]]; then
+              echo 'Expected a release tag in vX.Y.Z-YYYYMMDD-rNN format.' >&2
               exit 1
             fi
             version="${BASH_REMATCH[1]}"
             build_date="${BASH_REMATCH[2]}"
+            build_sequence="${BASH_REMATCH[3]}"
           fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo 'Expected a stable upstream version in X.Y.Z format.' >&2
             exit 1
           fi
-          printf 'rustfs=%s\ndate=%s\n' "$version" "$build_date" >> "$GITHUB_OUTPUT"
+          printf 'rustfs=%s\ndate=%s\nsequence=%s\n' "$version" "$build_date" "$build_sequence" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.synology_arch }} SPK
@@ -63,6 +66,7 @@ jobs:
     env:
       RUSTFS_VERSION: ${{ needs.version.outputs.rustfs }}
       BUILD_DATE: ${{ needs.version.outputs.date }}
+      BUILD_SEQUENCE: ${{ needs.version.outputs.sequence }}
     steps:
       - name: Check out packaging scripts
         uses: actions/checkout@v4
@@ -72,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           bash -n scripts/build-spk.sh
-          for script in templates/start-stop-status templates/package-lock templates/deploy-config templates/sync-console-link templates/preinst templates/postinst templates/preupgrade templates/postupgrade templates/postuninst; do
+          for script in templates/start-stop-status templates/package-lock templates/deploy-config templates/sync-console-link templates/migrate-data templates/preinst templates/postinst templates/preupgrade templates/postupgrade templates/postuninst; do
             sh -n "$script"
           done
           sh -n templates/install_uifile.sh
@@ -113,6 +117,7 @@ jobs:
             --synology-arch "${{ matrix.synology_arch }}" \
             --version "$version" \
             --build-date "$BUILD_DATE" \
+            --build-sequence "$BUILD_SEQUENCE" \
             --output-dir dist/out
 
       - name: Smoke test packaged binary on native Linux
@@ -124,7 +129,7 @@ jobs:
       - name: Upload SPK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rustfs-${{ env.RUSTFS_VERSION }}-${{ env.BUILD_DATE }}-synology-${{ matrix.synology_arch }}
+          name: rustfs-${{ env.RUSTFS_VERSION }}-${{ env.BUILD_DATE }}-r${{ env.BUILD_SEQUENCE }}-synology-${{ matrix.synology_arch }}
           path: dist/out/*.spk
           if-no-files-found: error
           retention-days: 14
@@ -139,6 +144,7 @@ jobs:
     env:
       RUSTFS_VERSION: ${{ needs.version.outputs.rustfs }}
       BUILD_DATE: ${{ needs.version.outputs.date }}
+      BUILD_SEQUENCE: ${{ needs.version.outputs.sequence }}
     steps:
       - name: Download SPK artifacts
         uses: actions/download-artifact@v4
@@ -154,10 +160,11 @@ jobs:
           ls -lh dist/out
           (cd dist/out && sha256sum *.spk > SHA256SUMS)
           {
-            echo "## RustFS ${RUSTFS_VERSION} · ${BUILD_DATE} · Synology DSM 7 预发行版"
+            echo "## RustFS ${RUSTFS_VERSION} · ${BUILD_DATE} r${BUILD_SEQUENCE} · Synology DSM 7 预发行版"
             echo ""
             echo "- 原生 DSM 7 套件，支持 x86_64 与 armv8 双架构"
             echo "- 首装显示数据路径，预填 S3 API 30900 和 Web 控制台 30901"
+            echo "- 首装可指定数据目录，也可从已停止的旧版单盘 RustFS 复制数据并校验"
             echo "- DSM 升级跳过配置向导并沿用现有端口、AK/SK 和数据目录"
             echo "- DSM 入口直达 Web 控制台，不经过中间页面"
             echo "- 凭据自动生成，私有配置 0600 存放，公开 UI 零凭据"
@@ -182,7 +189,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: RustFS ${{ env.RUSTFS_VERSION }} · ${{ env.BUILD_DATE }}
+          name: RustFS ${{ env.RUSTFS_VERSION }} · ${{ env.BUILD_DATE }} r${{ env.BUILD_SEQUENCE }}
           prerelease: true
           body_path: dist/out/RELEASE_NOTES.md
           files: |

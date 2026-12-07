@@ -60,8 +60,19 @@ validate_deployment() {
   if [ "${SYNOPKG_PKG_STATUS:-}" = UPGRADE ]; then
     # DSM also runs the install hooks on upgrade. Ignore any wizard defaults
     # carried in from Package Center and keep the persisted settings.
-    unset wizard_api_port wizard_web_port wizard_access_key wizard_secret_key
+    unset wizard_api_port wizard_web_port wizard_access_key wizard_secret_key wizard_data_dir wizard_migrate_from
   fi
+  for wizard_path in "${wizard_data_dir:-}" "${wizard_migrate_from:-}"; do
+    case "$wizard_path" in
+      '') ;;
+      /|*[[:cntrl:]]*) config_error 'Data and migration paths must be absolute local directories.'; return 1 ;;
+      /*) ;;
+      *) config_error 'Data and migration paths must be absolute local directories.'; return 1 ;;
+    esac
+  done
+  case "${wizard_data_dir:-}" in
+    *[[:space:]{}]*) config_error 'The data directory path cannot contain whitespace or braces.'; return 1 ;;
+  esac
   wizard_access_key="${wizard_access_key:-}"
   wizard_secret_key="${wizard_secret_key:-}"
   validate_port 'S3 API port' "${wizard_api_port:-}" || return 1

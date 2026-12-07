@@ -4,4 +4,11 @@ PKGVAR="${SYNOPKG_PKGVAR:-/var/packages/rustfs/var}"
 CONFIG_FILE="$PKGVAR/rustfs.env"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/deploy-config"
+. "$SCRIPT_DIR/migrate-data"
 validate_deployment
+if [ -n "${wizard_data_dir:-}" ]; then
+  check_data_directory "$wizard_data_dir" >/dev/null
+fi
+if [ -n "${wizard_migrate_from:-}" ]; then
+  check_migration_source "$wizard_migrate_from" >/dev/null
+fi

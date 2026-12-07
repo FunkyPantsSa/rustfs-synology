@@ -9,6 +9,7 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 . "$SCRIPT_DIR/deploy-config"
 . "$SCRIPT_DIR/package-lock"
 . "$SCRIPT_DIR/sync-console-link"
+. "$SCRIPT_DIR/migrate-data"
 LOCK_FILE="$PKGVAR/rustfs.lifecycle.lock"
 temp_config=''
 cleanup() {
@@ -35,6 +36,7 @@ acquire_lock
 # Re-read and validate after acquiring the shared deployment/lifecycle lock;
 # another hook may have committed configuration since the initial validation.
 validate_deployment
+prepare_data_directory
 
 if [ ! -f "$CONFIG_FILE" ]; then
   access_key="${wizard_access_key:-$(random_hex 10)}"
@@ -50,8 +52,8 @@ if [ ! -f "$CONFIG_FILE" ]; then
 RUSTFS_CONSOLE_ENABLE=true
 # Leave empty to use this package's persistent var/data directory.
 # For a custom data location, use a path writable by the rustfs package user.
-RUSTFS_VOLUMES=
 CONFIG
+    shell_assignment RUSTFS_VOLUMES "$storage_assignment"
   } > "$temp_config"
 else
   # Revision 0001 shipped an unusable config with both credentials empty.
@@ -85,7 +87,7 @@ else
     candidate="$(address_with_port "$current_web_address" "$wizard_web_port")"
     [ "$candidate" = "$current_web_address" ] || new_web_address="$candidate"
   fi
-  if [ -n "$access_key$secret_key$new_api_address$new_web_address" ]; then
+  if [ -n "$access_key$secret_key$new_api_address$new_web_address$storage_changed" ]; then
     temp_config="$(mktemp "$PKGVAR/.rustfs.env.XXXXXX")"
     cat "$CONFIG_FILE" > "$temp_config"
     {
@@ -100,14 +102,24 @@ else
       if [ -n "$new_web_address" ]; then
         shell_assignment RUSTFS_CONSOLE_ADDRESS "$new_web_address"
       fi
+      if [ -n "$storage_changed" ]; then
+        shell_assignment RUSTFS_VOLUMES "$storage_assignment"
+      fi
     } >> "$temp_config"
   fi
 fi
 if [ -n "$temp_config" ]; then
   sh -n "$temp_config"
   chmod 600 "$temp_config"
+fi
+migrate_data
+if [ -n "$temp_config" ]; then
   mv -f -- "$temp_config" "$CONFIG_FILE"
   temp_config=''
+fi
+if [ -n "$migration_source" ]; then
+  rm -f -- "$migration_marker"
+  printf 'RustFS migration verified. The original data remains in %s.\n' "$migration_source"
 fi
 chmod 600 "$CONFIG_FILE"
 (

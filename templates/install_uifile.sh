@@ -18,12 +18,48 @@ fi
 sed "s|@DATA_DIR@|$data_dir|g" <<'WIZARD'
 [
   {
+    "step_title": "RustFS 数据目录与迁移",
+    "invalid_next_disabled": true,
+    "items": [
+      {
+        "type": "textfield",
+        "desc": "默认数据目录：@DATA_DIR@。可填写已创建的空白专用目录（例如 /volume2/RustFS/data），并授予 rustfs 套件用户读写权限。",
+        "subitems": [
+          {
+            "key": "wizard_data_dir",
+            "desc": "数据保存目录（可选）",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true,
+              "fn": "{var v = String(arguments[0]); return !v || (v.length > 1 && v.charAt(0) === '/' && !/[\\s{}]/.test(v)) ? true : '请输入不含空白字符或花括号的绝对目录路径';}"
+            }
+          }
+        ]
+      },
+      {
+        "type": "textfield",
+        "desc": "填写后迁移旧版单盘 RustFS 数据。请先停止旧服务。安装会复制并校验对象及系统元数据，保留源目录。",
+        "subitems": [
+          {
+            "key": "wizard_migrate_from",
+            "desc": "旧数据目录（可选）",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true,
+              "fn": "{var v = String(arguments[0]); return !v || (v.length > 1 && v.charAt(0) === '/') ? true : '请输入旧数据目录的绝对路径';}"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
     "step_title": "RustFS 端口与登录凭据",
     "invalid_next_disabled": true,
     "items": [
       {
         "type": "textfield",
-        "desc": "默认数据目录：@DATA_DIR@。请选择两个不同且未被占用的端口（1024–65535）。",
+        "desc": "请选择两个不同且未被占用的端口（1024–65535）。",
         "subitems": [
           {
             "key": "wizard_api_port",

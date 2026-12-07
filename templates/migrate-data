@@ -1,0 +1,138 @@
+# Called with the package lifecycle lock held. The source stays read-only and
+# rustfs.env is committed only after any requested copy has been verified.
+
+resolve_directory() (
+  CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P
+)
+
+directory_empty() (
+  set -- "$1"/* "$1"/.[!.]* "$1"/..?*
+  for entry do
+    if [ -e "$entry" ] || [ -L "$entry" ]; then exit 1; fi
+  done
+)
+
+check_data_directory() (
+  selected_data_dir="$(resolve_directory "$1")" || {
+    config_error 'Create the selected data directory and grant the rustfs package user read/write access.'
+    return 1
+  }
+  case "$selected_data_dir" in
+    /|*[[:space:][:cntrl:]{}]*)
+      config_error 'The resolved data directory must be a local path without whitespace or braces.'
+      return 1
+      ;;
+  esac
+  if ! [ -r "$selected_data_dir" ] || ! [ -w "$selected_data_dir" ] || ! [ -x "$selected_data_dir" ]; then
+    config_error 'The selected data directory must be readable and writable by the rustfs package user.'
+    return 1
+  fi
+  printf '%s' "$selected_data_dir"
+)
+
+check_migration_source() (
+  migration_source="$(resolve_directory "$1")" || {
+    config_error 'The old RustFS data directory could not be found or read.'
+    return 1
+  }
+  case "$migration_source" in
+    /|*[[:cntrl:]]*) config_error 'The resolved migration source is not a usable local directory.'; return 1 ;;
+  esac
+  format_file="$migration_source/.rustfs.sys/format.json"
+  if [ ! -f "$format_file" ] || [ -L "$format_file" ] ||
+     ! grep -Eq '"format"[[:space:]]*:[[:space:]]*"xl-single"' "$format_file" 2>/dev/null; then
+    config_error 'The old directory must contain the format metadata of a single-disk RustFS installation.'
+    return 1
+  fi
+  if ! command -v rsync >/dev/null 2>&1; then
+    config_error 'The rsync command is required to migrate old RustFS data.'
+    return 1
+  fi
+  printf '%s' "$migration_source"
+)
+
+prepare_data_directory() {
+  selected_data_dir=''
+  migration_source=''
+  migration_marker=''
+  storage_assignment=''
+  storage_changed=''
+  [ -n "${wizard_data_dir:-}${wizard_migrate_from:-}" ] || return 0
+  if sh "$SCRIPT_DIR/start-stop-status" status >/dev/null 2>&1; then
+    config_error 'Stop the existing RustFS service before selecting or migrating a data directory.'
+    return 1
+  fi
+  selected_data_dir="$(check_data_directory "${wizard_data_dir:-$PKGVAR/data}")" || return 1
+  migration_marker="$selected_data_dir/.rustfs-spk-migration"
+  current_storage="$(
+    unset RUSTFS_VOLUMES
+    if [ -f "$CONFIG_FILE" ]; then . "$CONFIG_FILE"; fi
+    printf '%s' "${RUSTFS_VOLUMES:-}"
+  )"
+  if [ "$selected_data_dir" != "$(resolve_directory "$PKGVAR/data")" ]; then
+    storage_assignment="$selected_data_dir"
+  fi
+  if [ "$storage_assignment" != "$current_storage" ]; then storage_changed=yes; fi
+  if [ -z "${wizard_migrate_from:-}" ]; then
+    if ! directory_empty "$selected_data_dir"; then
+      current_data_dir="$(resolve_directory "${current_storage:-$PKGVAR/data}" || true)"
+      if [ "$selected_data_dir" != "$current_data_dir" ] || [ -e "$migration_marker" ] || [ -L "$migration_marker" ] ||
+         [ ! -f "$CONFIG_FILE" ]; then
+        config_error 'Use an empty data directory or supply the old RustFS directory in the migration field.'
+        return 1
+      fi
+    fi
+    return 0
+  fi
+
+  migration_source="$(check_migration_source "$wizard_migrate_from")" || return 1
+  case "$selected_data_dir/" in
+    "$migration_source/"*) config_error 'Migration requires separate source and destination directories.'; return 1 ;;
+  esac
+  case "$migration_source/" in
+    "$selected_data_dir/"*) config_error 'Migration requires separate source and destination directories.'; return 1 ;;
+  esac
+}
+
+verify_migration() {
+  # In dry-run mode --delete only reports extra destination files.
+  differences="$(rsync -rcn --delete --itemize-changes --exclude='/.rustfs-spk-migration' -- \
+    "$migration_source/" "$selected_data_dir/")" || return 1
+  [ -z "$differences" ]
+}
+
+migrate_data() {
+  [ -n "$migration_source" ] || return 0
+  if [ -e "$migration_source/.rustfs-spk-migration" ] || [ -L "$migration_source/.rustfs-spk-migration" ]; then
+    config_error 'The old RustFS data directory contains an incomplete migration.'
+    return 1
+  fi
+  if ! unsupported="$(find "$migration_source" "$selected_data_dir" ! -type d ! -type f -print -quit)" ||
+     [ -n "$unsupported" ]; then
+    config_error 'Migration requires readable directories containing only regular files and directories.'
+    return 1
+  fi
+  if [ -e "$migration_marker" ]; then
+    if [ ! -f "$migration_marker" ] || [ "$(cat "$migration_marker")" != "$migration_source" ]; then
+      config_error 'The destination contains an interrupted migration from a different source.'
+      return 1
+    fi
+  elif directory_empty "$selected_data_dir"; then
+    if ! (set -C; printf '%s\n' "$migration_source" > "$migration_marker"); then
+      config_error 'Could not reserve the destination for RustFS migration.'
+      return 1
+    fi
+  else
+    # A previous run may have finished copying before publishing the config.
+    if verify_migration; then return 0; fi
+    config_error 'The migration destination is not empty. Select an empty dedicated directory.'
+    return 1
+  fi
+
+  printf 'Copying old RustFS data from %s to %s.\n' "$migration_source" "$selected_data_dir"
+  if ! rsync -rt --ignore-existing --exclude='/.rustfs-spk-migration' -- \
+       "$migration_source/" "$selected_data_dir/" || ! verify_migration; then
+    config_error 'RustFS migration could not be verified. The source is intact. Stop the old service and retry with the same directories.'
+    return 1
+  fi
+}
